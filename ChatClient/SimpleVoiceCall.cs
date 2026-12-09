@@ -22,6 +22,7 @@ namespace ChatClient
         private BufferedWaveProvider _waveProvider;
         private VoicePacketCrypto _sendCrypto;
         private VoicePacketCrypto _receiveCrypto;
+        private byte[] _macKey;
         private ChatHubClient _serviceClient;
         private readonly int _userId;
         private IPEndPoint _remoteEndPoint;
@@ -92,6 +93,7 @@ namespace ChatClient
                 _receiveCrypto?.Dispose();
                 _sendCrypto = new VoicePacketCrypto(sessionKey, iv);
                 _receiveCrypto = new VoicePacketCrypto(sessionKey, iv);
+                _macKey = MediaAuthenticator.VoiceMacKey(sessionKey, iv);
             }
         }
 
@@ -250,17 +252,25 @@ namespace ChatClient
                     ReportVolume(_captureCopy, e.BytesRecorded);
 
                 long packetNumber = Interlocked.Increment(ref _packetCounter) - 1;
-                byte[] packet = new byte[e.BytesRecorded + 10];
-                packet[0] = 0x01;
                 bool encrypt = _encryptionEnabled && _sendCrypto != null;
-                packet[1] = (byte)(encrypt ? 0x01 : 0x00);
+                int tagSize = encrypt ? MediaAuthenticator.TagSize : 0;
+                byte[] packet = new byte[e.BytesRecorded + 10 + tagSize];
+                packet[0] = 0x01;
+                packet[1] = (byte)(encrypt ? MediaAuthenticator.VoiceAuthenticated : 0x00);
                 Array.Copy(BitConverter.GetBytes(packetNumber), 0, packet, 2, 8);
                 Array.Copy(_captureCopy, 0, packet, 10, e.BytesRecorded);
 
                 if (encrypt)
                 {
+                    byte[] macKey;
                     lock (_cryptoLock)
+                    {
                         _sendCrypto.XorPacket(packet, 10, e.BytesRecorded, packetNumber);
+                        macKey = _macKey;
+                    }
+
+                    byte[] tag = MediaAuthenticator.Tag(macKey, packet, 0, e.BytesRecorded + 10);
+                    Buffer.BlockCopy(tag, 0, packet, e.BytesRecorded + 10, tag.Length);
                 }
 
                 if (_udpClient != null && _remoteEndPoint != null)
@@ -334,23 +344,36 @@ namespace ChatClient
 
             try
             {
-                byte encrypted = packet[1];
-                long packetNumber = BitConverter.ToInt64(packet, 2);
-                if (packetNumber <= _lastPlayedPacket)
+                bool encrypted = packet[1] == MediaAuthenticator.VoiceAuthenticated;
+                if (_encryptionEnabled != encrypted)
                     return;
 
-                int payloadLength = packet.Length - 10;
+                int overhead = encrypted ? 10 + MediaAuthenticator.TagSize : 10;
+                if (packet.Length < overhead)
+                    return;
+
+                long packetNumber = BitConverter.ToInt64(packet, 2);
+                int payloadLength = packet.Length - overhead;
                 if (payloadLength <= 0 || (payloadLength & 1) != 0)
+                    return;
+
+                if (encrypted)
+                {
+                    byte[] macKey;
+                    lock (_cryptoLock)
+                        macKey = _macKey;
+                    if (macKey == null || !MediaAuthenticator.Verify(macKey, packet, 0, 10 + payloadLength, packet, 10 + payloadLength))
+                        return;
+                }
+
+                if (packetNumber <= _lastPlayedPacket)
                     return;
 
                 byte[] audio = new byte[payloadLength];
                 Array.Copy(packet, 10, audio, 0, payloadLength);
 
-                if (encrypted == 0x01)
+                if (encrypted)
                 {
-                    if (!_encryptionEnabled)
-                        return;
-
                     lock (_cryptoLock)
                     {
                         if (_receiveCrypto == null)

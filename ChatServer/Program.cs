@@ -5,7 +5,7 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddSingleton<ChatSessionService>();
 builder.Services.AddSignalR(options =>
 {
-    options.MaximumReceiveMessageSize = 64 * 1024;
+    options.MaximumReceiveMessageSize = 256 * 1024;
     options.EnableDetailedErrors = builder.Environment.IsDevelopment();
     options.StreamBufferCapacity = 4;
 }).AddMessagePackProtocol();

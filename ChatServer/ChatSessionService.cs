@@ -66,6 +66,8 @@ namespace ChatServer
 
             if (peer != null)
             {
+                // Ключи передаются как есть. Сервер их не удостоверяет: клиент считает посредника
+                // недоверенным и аутентифицирует сеанс кодом из секрета VKO, а не флагом сервера.
                 await Send(user, "GetConnectionAndPublicKey", peer.PublicKey, peer.SignPublicKey);
                 await Send(peer, "GetConnectionAndPublicKey", user.PublicKey, user.SignPublicKey);
                 return;
@@ -206,6 +208,24 @@ namespace ChatServer
 
             await Send(user, "GetConnectionProtocol", state, user.ID1);
             await Send(peer, "GetConnectionProtocol", state, peer.ID1);
+        }
+
+        public async Task SendSessionConfirm(int id, byte[] tag)
+        {
+            ServerUser? peer;
+            int senderId;
+            lock (_lock)
+            {
+                if (!_usersFound.TryGetValue(id, out var user) || user.ID1 == -1)
+                    return;
+                senderId = user.ID;
+                _usersFound.TryGetValue(user.ID1, out peer);
+            }
+
+            if (peer == null)
+                return;
+
+            await Send(peer, "SessionConfirm", tag ?? Array.Empty<byte>(), senderId);
         }
 
         public async Task RegisterDirectEndpoint(string connectionId, int userId, string host, int port)
@@ -352,8 +372,13 @@ namespace ChatServer
             lock (_lock)
             {
                 var user = FindUser(fromUserId);
-                if (user == null || user.ID1 == -1 || user.DirectP2PActive)
+                if (user == null || user.ID1 == -1)
                     return;
+
+                bool videoTunnel = voiceData != null && voiceData.Length >= 2 && voiceData[0] == 0x71;
+                if (user.DirectP2PActive && !videoTunnel)
+                    return;
+
                 peer = FindUser(user.ID1);
             }
 
@@ -374,6 +399,45 @@ namespace ChatServer
 
             if (peer != null)
                 await Send(peer, "ReceiveVoiceKeys", fromUserId, sessionKey, iv);
+        }
+
+        public async Task SendVideoKeys(int fromUserId, byte[] blob)
+        {
+            ServerUser? peer = PeerOf(fromUserId);
+            if (peer != null)
+                await Send(peer, "ReceiveVideoKeys", fromUserId, blob);
+        }
+
+        public async Task SendVideoInvite(int fromUserId, string host, int port)
+        {
+            ServerUser? peer = PeerOf(fromUserId);
+            if (peer != null)
+                await Send(peer, "ReceiveVideoInvite", fromUserId, host ?? string.Empty, port);
+        }
+
+        public async Task SendVideoAccept(int fromUserId, bool accept, string host, int port)
+        {
+            ServerUser? peer = PeerOf(fromUserId);
+            if (peer != null)
+                await Send(peer, "ReceiveVideoAccept", fromUserId, accept, host ?? string.Empty, port);
+        }
+
+        public async Task RelayVideo(int fromUserId, byte[] packet)
+        {
+            ServerUser? peer = PeerOf(fromUserId);
+            if (peer != null && packet != null && packet.Length > 0)
+                await Send(peer, "ReceiveVideo", fromUserId, packet);
+        }
+
+        private ServerUser? PeerOf(int fromUserId)
+        {
+            lock (_lock)
+            {
+                var user = FindUser(fromUserId);
+                if (user == null || user.ID1 == -1)
+                    return null;
+                return FindUser(user.ID1);
+            }
         }
 
         public async Task HandleConnectionLost(string connectionId)

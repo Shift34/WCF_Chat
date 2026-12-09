@@ -1,0 +1,61 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="ChatClient.Cross.IncomingCallView"
+             Background="#E00A0B0D"
+             ZIndex="20">
+  <UserControl.Styles>
+    <Style Selector="Button.round">
+      <Setter Property="Width" Value="56"/>
+      <Setter Property="Height" Value="56"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="CornerRadius" Value="28"/>
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Cursor" Value="Hand"/>
+    </Style>
+    <Style Selector="Ellipse.pulse">
+      <Style.Animations>
+        <Animation Duration="0:0:1.4" IterationCount="Infinite">
+          <KeyFrame Cue="0%">
+            <Setter Property="Opacity" Value="0.45"/>
+          </KeyFrame>
+          <KeyFrame Cue="100%">
+            <Setter Property="Opacity" Value="0"/>
+          </KeyFrame>
+        </Animation>
+      </Style.Animations>
+    </Style>
+  </UserControl.Styles>
+
+  <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+    <Grid Width="120" Height="120" Margin="0,0,0,8">
+      <Ellipse Classes="pulse" Width="116" Height="116" Stroke="#5865F2" StrokeThickness="2" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      <Border Width="96" Height="96" CornerRadius="48" Background="#5865F2" HorizontalAlignment="Center" VerticalAlignment="Center">
+        <Path Fill="#F2F3F5" Width="40" Height="40" Stretch="Uniform"
+              Data="M12,12c2.21,0 4,-1.79 4,-4s-1.79,-4 -4,-4 -4,1.79 -4,4 1.79,4 4,4z M12,14c-2.67,0 -8,1.34 -8,4v2h16v-2c0,-2.66 -5.33,-4 -8,-4z"/>
+      </Border>
+    </Grid>
+    <TextBlock Text="Собеседник" Foreground="#F2F3F5" FontSize="24" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+    <TextBlock Text="Входящий голосовой звонок…" Foreground="#949BA4" FontSize="14" HorizontalAlignment="Center" Margin="0,8,0,0"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,36,0,0" Spacing="28">
+      <StackPanel HorizontalAlignment="Center">
+        <Button Classes="round" Background="#ED4245" Click="Decline_Click" ToolTip.Tip="Отклонить">
+          <Path Fill="White" Width="22" Height="22" Stretch="Uniform" RenderTransformOrigin="50%,50%"
+                Data="M6.62,10.79c1.44,2.83 3.76,5.14 6.59,6.59l2.2,-2.2c0.27,-0.27 0.67,-0.36 1.02,-0.24 1.12,0.37 2.33,0.57 3.57,0.57 0.55,0 1,0.45 1,1V20c0,0.55 -0.45,1 -1,1C10.61,21 3,13.39 3,4c0,-0.55 0.45,-1 1,-1h3.5c0.55,0 1,0.45 1,1 0,1.25 0.2,2.45 0.57,3.57 0.11,0.35 0.03,0.74 -0.25,1.02l-2.2,2.2z">
+            <Path.RenderTransform>
+              <RotateTransform Angle="135"/>
+            </Path.RenderTransform>
+          </Path>
+        </Button>
+        <TextBlock Text="Отклонить" Foreground="#949BA4" FontSize="12" HorizontalAlignment="Center" Margin="0,10,0,0"/>
+      </StackPanel>
+      <StackPanel HorizontalAlignment="Center">
+        <Button Classes="round" Background="#23A559" Click="Accept_Click" ToolTip.Tip="Принять">
+          <Path Fill="White" Width="22" Height="22" Stretch="Uniform"
+                Data="M6.62,10.79c1.44,2.83 3.76,5.14 6.59,6.59l2.2,-2.2c0.27,-0.27 0.67,-0.36 1.02,-0.24 1.12,0.37 2.33,0.57 3.57,0.57 0.55,0 1,0.45 1,1V20c0,0.55 -0.45,1 -1,1C10.61,21 3,13.39 3,4c0,-0.55 0.45,-1 1,-1h3.5c0.55,0 1,0.45 1,1 0,1.25 0.2,2.45 0.57,3.57 0.11,0.35 0.03,0.74 -0.25,1.02l-2.2,2.2z"/>
+        </Button>
+        <TextBlock Text="Принять" Foreground="#949BA4" FontSize="12" HorizontalAlignment="Center" Margin="0,10,0,0"/>
+      </StackPanel>
+    </StackPanel>
+  </StackPanel>
+</UserControl>
