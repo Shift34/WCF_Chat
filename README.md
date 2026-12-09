@@ -16,6 +16,10 @@ Version **0.0.1**.
 |---|---|
 | `ChatServer` | SignalR server (run this) |
 | `ChatClient` | WPF desktop client for Windows |
+| `ChatClient.Cross` | Shared Avalonia UI (Windows, macOS, Linux, Android) |
+| `ChatClient.Cross.Desktop` | Avalonia desktop host |
+| `ChatClient.Cross.Android` | Avalonia Android host (APK) |
+| `ChatCore` | Protocol + SignalR session (used by Cross clients) |
 | `WCF_Chat` / `ChatHost` | Previous WCF stack, kept only as reference |
 
 ## Requirements
@@ -26,23 +30,67 @@ Version **0.0.1**.
 
 ## Cross-platform client (Windows, macOS, Linux, Android)
 
-Shared protocol library: `ChatCore` (GOST handshake compatible with the WPF client).
-UI: Avalonia.
+Shared protocol: `ChatCore`. UI: Avalonia (`ChatClient.Cross`).
 
-Desktop (Windows, macOS, Linux):
+**Requirements:** .NET 8 SDK, for Android — workload `android` (`dotnet workload install android`).
+
+### Build everything
+
+```powershell
+.\scripts\build-cross.ps1
+# или только desktop / android:
+.\scripts\build-cross.ps1 -Target desktop
+.\scripts\build-cross.ps1 -Target android
+```
+
+### Run
+
+1. Start the server (listens on **port 8080** by default):
+
+```bash
+dotnet run --project ChatServer
+```
+
+2. Desktop:
 
 ```bash
 dotnet run --project ChatClient.Cross.Desktop
 ```
 
-Android (needs the `android` workload and a device or emulator):
+Executable after build: `ChatClient.Cross.Desktop\bin\Debug\net8.0\ChatClient.Cross.Desktop.exe`
+
+3. Android APK (install on device or emulator):
 
 ```bash
-dotnet build ChatClient.Cross.Android -c Debug
-dotnet build ChatClient.Cross.Android -c Debug -t:Run
+dotnet publish ChatClient.Cross.Android -c Debug -f net8.0-android -p:AndroidPackageFormat=apk
 ```
 
-Point the hub URL at the machine running `ChatServer`. On the Android emulator use `http://10.0.2.2:8080/chat` if the server listens on the host. Voice and video stay in the Windows WPF client (`ChatClient`).
+APK path: `ChatClient.Cross.Android\bin\Debug\net8.0-android\ru.wcfchat.client-Signed.apk` (or `publish\ru.wcfchat.client.apk`).
+
+From Visual Studio: set **ChatClient.Cross.Android** as startup project, choose emulator, F5.
+
+Deploy with adb (Android SDK platform-tools in PATH):
+
+```bash
+adb install -r ChatClient.Cross.Android\bin\Debug\net8.0-android\ru.wcfchat.client-Signed.apk
+```
+
+### Hub URL
+
+Default hub address is chosen automatically:
+
+| Platform | Default |
+|----------|---------|
+| Desktop | `http://localhost:8080/chat` |
+| Android emulator | `http://10.0.2.2:8080/chat` |
+| Phone on Wi‑Fi | set env `CHAT_HUB_URL=http://PC_LAN_IP:8080/chat` |
+
+PowerShell before launch:
+
+```powershell
+$env:CHAT_HUB_URL = "http://192.168.1.10:8080/chat"
+dotnet run --project ChatClient.Cross.Desktop
+```
 
 ## How to run
 
@@ -54,7 +102,7 @@ From the repository root:
 dotnet run --project ChatServer
 ```
 
-The hub listens at `http://localhost:5000/chat`.  
+The hub listens at `http://localhost:8080/chat` (see `ChatServer/Properties/launchSettings.json`).  
 Open `http://localhost:5000/` in a browser only to check that the process is up — the chat UI is the desktop app.
 
 In Visual Studio: set **ChatServer** as the startup project and press F5.
@@ -68,10 +116,10 @@ If the server is not running, the client shows a connection error.
 Default URL is in `ChatClient/App.config`:
 
 ```xml
-<add key="ChatHubUrl" value="http://localhost:5000/chat" />
+<add key="ChatHubUrl" value="http://localhost:8080/chat" />
 ```
 
-On another machine point this to `http://SERVER_IP:5000/chat` (and open port 5000).
+On another machine point this to `http://SERVER_IP:8080/chat` (and open port 8080).
 
 ## Hosting
 

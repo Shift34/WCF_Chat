@@ -1,6 +1,6 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
-using Avalonia.Interactivity;
 
 namespace ChatClient.Cross
 {
@@ -9,33 +9,41 @@ namespace ChatClient.Cross
         public MainWindow()
         {
             InitializeComponent();
-            Closing += async (_, e) =>
+        }
+
+        private void Title_PointerPressed(object sender, PointerPressedEventArgs e)
+        {
+            if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed || InsideButton(e.Source))
+                return;
+
+            if (e.ClickCount >= 2)
             {
-                if (App.ChatService != null)
-                {
-                    e.Cancel = true;
-                    await App.ChatService.ShutdownAsync();
-                    e.Cancel = false;
-                    Close();
-                }
-            };
+                WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+                return;
+            }
+
+            BeginMoveDrag(e);
         }
 
-        private void TitleBar_PointerPressed(object sender, PointerPressedEventArgs e)
-        {
-            if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
-                BeginMoveDrag(e);
-        }
+        private void Minimize_Click(object sender, Avalonia.Interactivity.RoutedEventArgs e) =>
+            WindowState = WindowState.Minimized;
 
-        private void Minimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
-
-        private void Maximize_Click(object sender, RoutedEventArgs e)
-        {
+        private void Maximize_Click(object sender, Avalonia.Interactivity.RoutedEventArgs e) =>
             WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
-            if (MaximizeButton != null)
-                MaximizeButton.Content = WindowState == WindowState.Maximized ? "❐" : "□";
-        }
 
-        private void Close_Click(object sender, RoutedEventArgs e) => Close();
+        private void Close_Click(object sender, Avalonia.Interactivity.RoutedEventArgs e) => Close();
+
+        private static bool InsideButton(object source)
+        {
+            var node = source as StyledElement;
+            while (node != null)
+            {
+                if (node is Button)
+                    return true;
+                node = node.Parent;
+            }
+
+            return false;
+        }
     }
 }

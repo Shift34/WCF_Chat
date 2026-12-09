@@ -1,0 +1,174 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:ChatClient.Cross"
+             xmlns:calls="using:ChatClient.Cross"
+             x:Class="ChatClient.Cross.ChatShellView"
+             Background="#12141A">
+  <UserControl.Styles>
+    <Style Selector="Button.session">
+      <Setter Property="Background" Value="#7C6BF2"/>
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="FontSize" Value="14"/>
+      <Setter Property="MinWidth" Value="188"/>
+      <Setter Property="MinHeight" Value="44"/>
+      <Setter Property="Padding" Value="18,11"/>
+      <Setter Property="CornerRadius" Value="12"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="Button.session:pointerover">
+      <Setter Property="Opacity" Value="0.88"/>
+    </Style>
+    <Style Selector="Button.session:disabled">
+      <Setter Property="Opacity" Value="0.38"/>
+    </Style>
+    <Style Selector="Button.icon">
+      <Setter Property="Width" Value="52"/>
+      <Setter Property="Height" Value="52"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="#B8C0D0"/>
+      <Setter Property="CornerRadius" Value="12"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Cursor" Value="Hand"/>
+    </Style>
+    <Style Selector="Button.icon:pointerover">
+      <Setter Property="Background" Value="#252A36"/>
+      <Setter Property="Foreground" Value="#EEF1F7"/>
+    </Style>
+    <Style Selector="Button.icon:disabled">
+      <Setter Property="Opacity" Value="0.35"/>
+    </Style>
+    <Style Selector="Button.icon Path">
+      <Setter Property="Fill" Value="{Binding $parent[Button].Foreground}"/>
+      <Setter Property="Stretch" Value="Uniform"/>
+      <Setter Property="Width" Value="24"/>
+      <Setter Property="Height" Value="24"/>
+    </Style>
+    <Style Selector="Button.send">
+      <Setter Property="Width" Value="48"/>
+      <Setter Property="MinHeight" Value="48"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="Background" Value="#7C6BF2"/>
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="CornerRadius" Value="16"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Cursor" Value="Hand"/>
+    </Style>
+    <Style Selector="Button.send:pointerover">
+      <Setter Property="Background" Value="#8F80F5"/>
+    </Style>
+    <Style Selector="Button.send:disabled">
+      <Setter Property="Opacity" Value="0.45"/>
+    </Style>
+    <Style Selector="Button.send Path">
+      <Setter Property="Fill" Value="White"/>
+      <Setter Property="Stretch" Value="Uniform"/>
+      <Setter Property="Width" Value="18"/>
+      <Setter Property="Height" Value="18"/>
+    </Style>
+    <Style Selector="ListBoxItem">
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="Margin" Value="0,3"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="HorizontalAlignment" Value="Stretch"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="Focusable" Value="False"/>
+    </Style>
+    <Style Selector="ListBoxItem:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent"/>
+    </Style>
+    <Style Selector="ListBoxItem:selected /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent"/>
+    </Style>
+  </UserControl.Styles>
+
+  <Grid>
+    <Grid RowDefinitions="Auto,Auto,*,Auto">
+      <Border Background="#161920" Padding="22,14" BorderBrush="#242833" BorderThickness="0,0,0,1">
+        <WrapPanel Orientation="Horizontal">
+          <StackPanel Margin="0,0,16,8" VerticalAlignment="Center">
+            <StackPanel x:Name="AppTitle" Orientation="Horizontal" Margin="0,0,0,10">
+              <Border Width="22" Height="22" CornerRadius="7" Background="#7C6BF2" Margin="0,0,10,0">
+                <Path Fill="White" Width="12" Height="12" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
+                      Data="M20,2H4C2.9,2 2,2.9 2,4v18l4,-4h14c1.1,0 2,-0.9 2,-2V4C22,2.9 21.1,2 20,2z"/>
+              </Border>
+              <TextBlock Text="Анонимный чат" Foreground="#F4F6FB" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            </StackPanel>
+            <TextBlock Text="СЕССИЯ" Foreground="#7E8798" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,6"/>
+            <StackPanel Orientation="Horizontal">
+              <Ellipse Width="8" Height="8" Fill="#3DDC97" VerticalAlignment="Center" Margin="0,0,8,0"/>
+              <TextBlock x:Name="StatusText" Text="Подключение…" Foreground="#F4F6FB" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
+              <Border x:Name="DirectLink" Width="36" Height="36" Margin="8,0,0,0" CornerRadius="12" IsVisible="False"
+                      ToolTip.Tip="Прямой канал активен: сообщения и сигнализация звонков идут между вами, сервер их не передаёт.">
+                <Path Fill="#7C6BF2" Width="16" Height="16" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
+                      Data="M3.9,12c0,-1.71 1.39,-3.1 3.1,-3.1h4V7H7c-2.76,0 -5,2.24 -5,5s2.24,5 5,5h4v-1.9H7c-1.71,0 -3.1,-1.39 -3.1,-3.1z M8,13h8v-2H8v2z M17,7h-4v1.9h4c1.71,0 3.1,1.39 3.1,3.1s-1.39,3.1 -3.1,3.1h-4V17h4c2.76,0 5,-2.24 5,-5s-2.24,-5 -5,-5z"/>
+              </Border>
+            </StackPanel>
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <Button x:Name="CallButton" Classes="icon" Margin="0,0,4,0" IsVisible="False" Click="CallButton_Click" ToolTip.Tip="Позвонить">
+              <Path Data="M6.62,10.79c1.44,2.83 3.76,5.14 6.59,6.59l2.2,-2.2c0.27,-0.27 0.67,-0.36 1.02,-0.24 1.12,0.37 2.33,0.57 3.57,0.57 0.55,0 1,0.45 1,1V20c0,0.55 -0.45,1 -1,1C10.61,21 3,13.39 3,4c0,-0.55 0.45,-1 1,-1h3.5c0.55,0 1,0.45 1,1 0,1.25 0.2,2.45 0.57,3.57 0.11,0.35 0.03,0.74 -0.25,1.02l-2.2,2.2z"/>
+            </Button>
+            <Button x:Name="VideoButton" Classes="icon" Margin="0,0,12,0" IsVisible="False" Click="VideoButton_Click" ToolTip.Tip="Видеозвонок">
+              <Path Data="M17,10.5V7c0,-0.55 -0.45,-1 -1,-1H4c-0.55,0 -1,0.45 -1,1v10c0,0.55 0.45,1 1,1h12c0.55,0 1,-0.45 1,-1v-3.5l4,4v-11l-4,4z"/>
+            </Button>
+            <Button x:Name="FindButton" Classes="session" Content="Найти собеседника" IsEnabled="False" Click="Find_Click"/>
+          </StackPanel>
+        </WrapPanel>
+      </Border>
+
+      <calls:CallStageView x:Name="CallStage" Grid.Row="1" IsVisible="False"/>
+
+      <Grid Grid.Row="2" Background="#12141A">
+        <StackPanel x:Name="EmptyState" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="420" Margin="32">
+          <Border Width="72" Height="72" CornerRadius="24" Background="#1C212C" BorderBrush="#2A3040" BorderThickness="1" HorizontalAlignment="Center">
+            <Path Fill="#7C6BF2" Width="28" Height="28" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
+                  Data="M20,2H4C2.9,2 2,2.9 2,4v18l4,-4h14c1.1,0 2,-0.9 2,-2V4C22,2.9 21.1,2 20,2z"/>
+          </Border>
+          <TextBlock Text="Здесь пока пусто" Foreground="#F4F6FB" FontSize="22" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,18,0,8"/>
+          <TextBlock Text="Найдите собеседника. Сообщения и голос шифруются на вашем устройстве, сервер видит только зашифрованные данные."
+                     Foreground="#8B93A7" FontSize="14" TextWrapping="Wrap" TextAlignment="Center" LineHeight="21"/>
+        </StackPanel>
+
+        <ListBox x:Name="Messages" Background="Transparent" BorderThickness="0" Margin="12,8,12,0" IsVisible="False"
+                 ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="vm:Bubble">
+              <Grid>
+                <Border IsVisible="{Binding IsSystem}" Background="#1C212C" CornerRadius="14" Padding="14,7" HorizontalAlignment="Center" MaxWidth="460" Margin="0,6">
+                  <TextBlock Text="{Binding Text}" Foreground="#9AA3B5" FontSize="12" TextWrapping="Wrap" TextAlignment="Center"/>
+                </Border>
+                <Border IsVisible="{Binding IsChat}" CornerRadius="18" MaxWidth="460" Padding="10,8,10,6" Margin="6,2"
+                        HorizontalAlignment="{Binding Align}" Background="{Binding BubbleBrush}">
+                  <Grid>
+                    <TextBlock Text="{Binding Text}" TextWrapping="Wrap" Foreground="White" FontSize="14.5" LineHeight="20" Margin="0,0,0,16"/>
+                    <TextBlock Text="{Binding Time}" HorizontalAlignment="Right" VerticalAlignment="Bottom" FontSize="10.5" Foreground="#D5D8E6" Opacity="0.72"/>
+                  </Grid>
+                </Border>
+              </Grid>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+
+        <calls:VideoOverlayView x:Name="VideoOverlay"/>
+      </Grid>
+
+      <Border Grid.Row="3" Background="#12141A" Padding="16,10,16,14" x:Name="Composer" IsVisible="False">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBox x:Name="Input" Watermark="Написать сообщение" Background="#232833" Foreground="#F4F6FB" FontSize="15"
+                   Padding="16,12" CornerRadius="16" BorderBrush="#2C3342" BorderThickness="1" MinHeight="48" MaxHeight="140"
+                   TextWrapping="Wrap" AcceptsReturn="False" VerticalContentAlignment="Center" KeyDown="Input_KeyDown"/>
+          <Button x:Name="SendButton" Grid.Column="1" Classes="send" Margin="10,0,0,0" Click="Send_Click" ToolTip.Tip="Отправить" VerticalAlignment="Stretch">
+            <Path Data="M2,21 L23,12 L2,3 L2,10 L17,12 L2,14 Z"/>
+          </Button>
+        </Grid>
+      </Border>
+    </Grid>
+
+    <calls:IncomingCallView x:Name="IncomingCall" IsVisible="False"/>
+  </Grid>
+</UserControl>

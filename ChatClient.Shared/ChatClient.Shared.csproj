@@ -30,5 +30,7 @@
     <Compile Include="..\ChatClient\Protocol Signal\Kuznechik.cs" Link="Protocol\Kuznechik.cs" />
     <Compile Include="..\ChatClient\Protocol Signal\Program.cs" Link="Protocol\SignalProtocolExample.cs" />
     <Compile Include="..\ChatClient\Protocol Signal\Streebog.cs" Link="Protocol\Streebog.cs" />
+    <Compile Include="..\ChatClient\Protocol Signal\SessionCrypto.cs" Link="Protocol\SessionCrypto.cs" />
+    <Compile Include="..\ChatClient\Protocol Signal\GostR501113.cs" Link="Protocol\GostR501113.cs" />
   </ItemGroup>
 </Project>

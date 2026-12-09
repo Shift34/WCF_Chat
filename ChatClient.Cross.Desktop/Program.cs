@@ -1,6 +1,5 @@
 using Avalonia;
 using ChatClient.Cross;
-using ChatClient.Cross.Hosting;
 
 namespace ChatClient.Cross.Desktop
 {
@@ -9,7 +8,7 @@ namespace ChatClient.Cross.Desktop
         [STAThread]
         public static void Main(string[] args)
         {
-            ChatClientHost.Current = new DesktopChatHost();
+            CallDevices.Shared = new DesktopCallDevices();
             BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
         }
 

@@ -24,6 +24,9 @@
     <PackageReference Include="System.Resources.Extensions" Version="8.0.0" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="..\ChatCore\GostSignature.cs" Link="Protocol Signal\GostSignature.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <Reference Include="System.Configuration" />
     <Reference Include="System.Drawing" />
     <Reference Include="System.Net.Http" />
@@ -33,6 +36,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Remove="SimpleVideoCall.Net.cs" />
+    <Compile Remove="Protocol Signal\EDS.cs" />
     <Compile Remove="Connected Services\**" />
     <EmbeddedResource Remove="Connected Services\**" />
     <None Remove="Connected Services\**" />

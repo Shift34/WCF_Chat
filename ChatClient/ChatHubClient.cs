@@ -27,6 +27,8 @@ namespace ChatClient
                 .WithUrl(url, options =>
                 {
                     options.Transports = HttpTransportType.WebSockets;
+                    options.ApplicationMaxBufferSize = 1024 * 1024;
+                    options.TransportMaxBufferSize = 1024 * 1024;
                 })
                 .AddMessagePackProtocol()
                 .Build();
@@ -41,6 +43,8 @@ namespace ChatClient
                 (key, hmac) => Post(() => CompareHMAC?.Invoke(key, hmac)));
             _connection.On<byte[]>("SessionAuth",
                 blob => Post(() => SessionAuth?.Invoke(blob)));
+            _connection.On<byte[], int>("SessionConfirm",
+                (tag, peerId) => Post(() => SessionConfirm?.Invoke(tag, peerId)));
             _connection.On("LeftChat",
                 () => Post(() => LeftChat?.Invoke()));
             _connection.On<string>("MessageNotification",
@@ -59,6 +63,14 @@ namespace ChatClient
                 (fromUserId, voiceData) => ReceiveVoice?.Invoke(fromUserId, voiceData));
             _connection.On<int, byte[], byte[]>("ReceiveVoiceKeys",
                 (fromUserId, sessionKey, iv) => Post(() => ReceiveVoiceKeys?.Invoke(fromUserId, sessionKey, iv)));
+            _connection.On<int, byte[]>("ReceiveVideoKeys",
+                (fromUserId, blob) => Post(() => ReceiveVideoKeys?.Invoke(fromUserId, blob)));
+            _connection.On<int, string, int>("ReceiveVideoInvite",
+                (fromUserId, host, port) => Post(() => ReceiveVideoInvite?.Invoke(fromUserId, host, port)));
+            _connection.On<int, bool, string, int>("ReceiveVideoAccept",
+                (fromUserId, accept, host, port) => Post(() => ReceiveVideoAccept?.Invoke(fromUserId, accept, host, port)));
+            _connection.On<int, byte[]>("ReceiveVideo",
+                (fromUserId, packet) => ReceiveVideo?.Invoke(fromUserId, packet));
         }
 
         public bool IsConnected => _connection.State == HubConnectionState.Connected;
@@ -68,6 +80,7 @@ namespace ChatClient
         public event Action<string, int> EstablishDirectLink;
         public event Action<byte[], byte[]> CompareHMAC;
         public event Action<byte[]> SessionAuth;
+        public event Action<byte[], int> SessionConfirm;
         public event Action LeftChat;
         public event Action<string> MessageNotification;
         public event Action<byte[], string, byte[]> MessageCallBack;
@@ -77,6 +90,10 @@ namespace ChatClient
         public event Action<int> CallEnded;
         public event Action<int, byte[]> ReceiveVoice;
         public event Action<int, byte[], byte[]> ReceiveVoiceKeys;
+        public event Action<int, byte[]> ReceiveVideoKeys;
+        public event Action<int, string, int> ReceiveVideoInvite;
+        public event Action<int, bool, string, int> ReceiveVideoAccept;
+        public event Action<int, byte[]> ReceiveVideo;
 
         public Task StartAsync() => _connection.StartAsync();
 
@@ -99,6 +116,8 @@ namespace ChatClient
 
         public Task SendSessionAuthAsync(int id, byte[] blob) => Invoke("SendSessionAuth", id, blob);
 
+        public Task SendSessionConfirmAsync(byte[] tag, int id) => Invoke("SendSessionConfirm", tag, id);
+
         public Task SendCallRequestAsync(int userId, string callerIP, int callerPort) =>
             Invoke("SendCallRequest", userId, callerIP, callerPort);
 
@@ -112,8 +131,31 @@ namespace ChatClient
             _ = _connection.SendAsync("RelayVoice", fromUserId, voiceData);
         }
 
+        public Task RelayVoiceAsync(int fromUserId, byte[] voiceData) =>
+            _connection.SendAsync("RelayVoice", fromUserId, voiceData);
+
         public Task SendVoiceKeysAsync(int fromUserId, byte[] sessionKey, byte[] iv) =>
             Invoke("SendVoiceKeys", fromUserId, sessionKey, iv);
+
+        public void SendVideoKeys(int fromUserId, byte[] blob)
+        {
+            _ = _connection.SendAsync("SendVideoKeys", fromUserId, blob);
+        }
+
+        public void SendVideoInvite(int fromUserId, string host, int port)
+        {
+            _ = _connection.SendAsync("SendVideoInvite", fromUserId, host ?? string.Empty, port);
+        }
+
+        public void SendVideoAccept(int fromUserId, bool accept, string host, int port)
+        {
+            _ = _connection.SendAsync("SendVideoAccept", fromUserId, accept, host ?? string.Empty, port);
+        }
+
+        public void RelayVideo(int fromUserId, byte[] packet)
+        {
+            _ = _connection.SendAsync("RelayVideo", fromUserId, packet);
+        }
 
         public Task RegisterDirectEndpointAsync(int userId, string host, int port) =>
             Invoke("RegisterDirectEndpoint", userId, host, port);

@@ -5,27 +5,51 @@
         Title="Анонимный чат"
         Width="980" Height="700"
         MinWidth="760" MinHeight="560"
-        Background="#12141A"
-        ExtendClientAreaToDecorationsHint="True"
-        ExtendClientAreaChromeHints="NoChrome"
-        SystemDecorations="BorderOnly">
-  <Grid RowDefinitions="40,*">
-    <Border Grid.Row="0" Background="#161920" BorderBrush="#242833" BorderThickness="0,0,0,1"
-            PointerPressed="TitleBar_PointerPressed">
-      <Grid ColumnDefinitions="*,Auto">
-        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0" Spacing="10">
-          <Border Width="22" Height="22" CornerRadius="7" Background="#7C6BF2">
-            <TextBlock Text="💬" FontSize="11" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-          </Border>
-          <TextBlock Text="Анонимный чат" Foreground="#F4F6FB" FontWeight="SemiBold" VerticalAlignment="Center"/>
-        </StackPanel>
-        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2" Margin="0,0,6,0">
-          <Button Content="—" Click="Minimize_Click" Width="40" Background="Transparent" Foreground="#C5CAD4"/>
-          <Button x:Name="MaximizeButton" Content="□" Click="Maximize_Click" Width="40" Background="Transparent" Foreground="#C5CAD4"/>
-          <Button Content="✕" Click="Close_Click" Width="40" Background="Transparent" Foreground="#C5CAD4"/>
-        </StackPanel>
-      </Grid>
-    </Border>
-    <local:MainView Grid.Row="1"/>
-  </Grid>
+        WindowStartupLocation="CenterScreen"
+        SystemDecorations="None"
+        CanResize="True"
+        Background="#12141A">
+  <Window.Styles>
+    <Style Selector="Button.chrome">
+      <Setter Property="Width" Value="46"/>
+      <Setter Property="Height" Value="40"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="#9AA3B5"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="FontSize" Value="14"/>
+      <Setter Property="CornerRadius" Value="0"/>
+      <Setter Property="Cursor" Value="Hand"/>
+    </Style>
+    <Style Selector="Button.chrome:pointerover">
+      <Setter Property="Background" Value="#242833"/>
+      <Setter Property="Foreground" Value="#F4F6FB"/>
+    </Style>
+    <Style Selector="Button.close:pointerover">
+      <Setter Property="Background" Value="#E04B55"/>
+      <Setter Property="Foreground" Value="White"/>
+    </Style>
+  </Window.Styles>
+
+  <Border BorderBrush="#2A3040" BorderThickness="1">
+    <Grid RowDefinitions="40,*">
+      <Border Background="#161920" BorderBrush="#242833" BorderThickness="0,0,0,1" PointerPressed="Title_PointerPressed">
+        <Grid ColumnDefinitions="*,Auto">
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
+            <Border Width="22" Height="22" CornerRadius="7" Background="#7C6BF2" Margin="0,0,10,0">
+              <Path Fill="White" Width="12" Height="12" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
+                    Data="M20,2H4C2.9,2 2,2.9 2,4v18l4,-4h14c1.1,0 2,-0.9 2,-2V4C22,2.9 21.1,2 20,2z"/>
+            </Border>
+            <TextBlock Text="Анонимный чат" Foreground="#F4F6FB" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
+          </StackPanel>
+          <StackPanel Grid.Column="1" Orientation="Horizontal">
+            <Button Classes="chrome" Content="—" Click="Minimize_Click" ToolTip.Tip="Свернуть"/>
+            <Button Classes="chrome" Content="□" Click="Maximize_Click" ToolTip.Tip="Развернуть"/>
+            <Button Classes="chrome close" Content="✕" Click="Close_Click" ToolTip.Tip="Закрыть"/>
+          </StackPanel>
+        </Grid>
+      </Border>
+      <local:ChatShellView Grid.Row="1" ShowAppTitle="False"/>
+    </Grid>
+  </Border>
 </Window>

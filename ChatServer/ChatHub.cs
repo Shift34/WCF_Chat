@@ -56,6 +56,11 @@ namespace ChatServer
             return _sessions.SendSessionAuth(id, blob);
         }
 
+        public Task SendSessionConfirm(byte[] tag, int id)
+        {
+            return _sessions.SendSessionConfirm(id, tag);
+        }
+
         public Task SendCallRequest(int userId, string callerIP, int callerPort)
         {
             return _sessions.SendCallRequest(userId, callerIP, callerPort);
@@ -79,6 +84,26 @@ namespace ChatServer
         public Task SendVoiceKeys(int fromUserId, byte[] sessionKey, byte[] iv)
         {
             return _sessions.SendVoiceKeys(fromUserId, sessionKey, iv);
+        }
+
+        public Task SendVideoKeys(int fromUserId, byte[] blob)
+        {
+            return _sessions.SendVideoKeys(fromUserId, blob);
+        }
+
+        public Task SendVideoInvite(int fromUserId, string host, int port)
+        {
+            return _sessions.SendVideoInvite(fromUserId, host, port);
+        }
+
+        public Task SendVideoAccept(int fromUserId, bool accept, string host, int port)
+        {
+            return _sessions.SendVideoAccept(fromUserId, accept, host, port);
+        }
+
+        public Task RelayVideo(int fromUserId, byte[] packet)
+        {
+            return _sessions.RelayVideo(fromUserId, packet);
         }
 
         public Task RegisterDirectEndpoint(int userId, string host, int port)

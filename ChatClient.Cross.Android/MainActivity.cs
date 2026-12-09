@@ -4,7 +4,6 @@ using Android.OS;
 using Avalonia;
 using Avalonia.Android;
 using ChatClient.Cross;
-using ChatClient.Cross.Hosting;
 
 namespace ChatClient.Cross.Android
 {
@@ -15,15 +14,17 @@ namespace ChatClient.Cross.Android
         ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.UiMode)]
     public class MainActivity : AvaloniaMainActivity<App>
     {
-        public MainActivity()
-        {
-            ChatClientHost.Current = new AndroidChatHost();
-        }
-
         protected override void OnCreate(Bundle savedInstanceState)
         {
+            AndroidPermissions.Activity = this;
+            CallDevices.Shared = new AndroidCallDevices();
             base.OnCreate(savedInstanceState);
-            AndroidPermissionHelper.Ensure(this);
+        }
+
+        public override void OnRequestPermissionsResult(int requestCode, string[] permissions, Permission[] grantResults)
+        {
+            AndroidPermissions.Complete(requestCode, grantResults);
+            base.OnRequestPermissionsResult(requestCode, permissions, grantResults);
         }
 
         protected override AppBuilder CustomizeAppBuilder(AppBuilder builder)

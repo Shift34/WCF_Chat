@@ -4,12 +4,13 @@ using System;
 namespace ChatClient
 {
     /// <summary>
-    /// Шифрование кадров видео: Kuznechik (ГОСТ 34.12-2015) + имитовставка Streebog-256 (ГОСТ 34.11-2012).
+    /// Кадры видео: Kuznechik-CTR и HMAC по Р 50.1.113.
+    /// Имитовставка покрывает номер кадра, индекс фрагмента, число фрагментов и шифртекст.
     /// </summary>
-    internal sealed class GostVideoFrameCrypto : IDisposable
+    public sealed class GostVideoFrameCrypto : IDisposable
     {
         private readonly KuznechikStreaming _stream;
-        private readonly Streebog _streebog = new Streebog(256);
+        private readonly ReplayWindow _frames = new ReplayWindow();
         private readonly byte[] _macKey;
 
         public GostVideoFrameCrypto(byte[] sessionKey, byte[] iv, byte[] macKey)
@@ -37,61 +38,41 @@ namespace ChatClient
             _stream.XorPacket(buffer, offset, length, sequence);
         }
 
-        public byte[] ComputeMac(byte[] associated, byte[] payload, int offset, int length)
+        public bool AcceptFrame(long sequence)
         {
-            if (associated == null)
-                associated = Array.Empty<byte>();
-            var input = new byte[associated.Length + length];
-            Array.Copy(associated, 0, input, 0, associated.Length);
-            Array.Copy(payload, offset, input, associated.Length, length);
-            return Tag(input);
-        }
-
-        public bool VerifyMac(byte[] associated, byte[] payload, int offset, int length, byte[] tag)
-        {
-            if (tag == null || tag.Length != 8)
+            if (sequence < 0)
                 return false;
-            byte[] expected = ComputeMac(associated, payload, offset, length);
-            int diff = 0;
-            for (int i = 0; i < 8; i++)
-                diff |= expected[i] ^ tag[i];
-            return diff == 0;
+            return _frames.Accept((ulong)sequence);
         }
 
-        public byte[] ComputeMac(long sequence, byte[] payload, int offset, int length)
+        public byte[] ComputeMac(long sequence, int fragmentIndex, int fragmentCount, byte[] payload, int offset, int length)
         {
-            var input = new byte[8 + length];
-            Array.Copy(BitConverter.GetBytes(sequence), 0, input, 0, 8);
-            Array.Copy(payload, offset, input, 8, length);
+            if (payload == null || offset < 0 || length < 0 || offset + length > payload.Length)
+                return null;
+            if (fragmentIndex < 0 || fragmentIndex > ushort.MaxValue || fragmentCount < 0 || fragmentCount > ushort.MaxValue)
+                return null;
 
-            return Tag(input);
-        }
+            var input = new byte[14 + length];
+            input[0] = 0x02;
+            input[1] = 0x01;
+            Array.Copy(BitConverter.GetBytes(sequence), 0, input, 2, 8);
+            Array.Copy(BitConverter.GetBytes((ushort)fragmentIndex), 0, input, 10, 2);
+            Array.Copy(BitConverter.GetBytes((ushort)fragmentCount), 0, input, 12, 2);
+            Array.Copy(payload, offset, input, 14, length);
 
-        private byte[] Tag(byte[] input)
-        {
-            var macInput = new byte[_macKey.Length + input.Length];
-            Array.Copy(_macKey, 0, macInput, 0, _macKey.Length);
-            Array.Copy(input, 0, macInput, _macKey.Length, input.Length);
-
-            byte[] hash = _streebog.GetHash(macInput);
+            byte[] hmac = GostR501113.Hmac256(_macKey, input);
             var tag = new byte[8];
-            Array.Copy(hash, 0, tag, 0, 8);
+            Array.Copy(hmac, 0, tag, 0, 8);
             return tag;
         }
 
-        public bool VerifyMac(long sequence, byte[] payload, int offset, int length, byte[] tag)
+        public bool VerifyMac(long sequence, int fragmentIndex, int fragmentCount, byte[] payload, int offset, int length, byte[] tag)
         {
             if (tag == null || tag.Length != 8)
                 return false;
 
-            byte[] expected = ComputeMac(sequence, payload, offset, length);
-            for (int i = 0; i < 8; i++)
-            {
-                if (expected[i] != tag[i])
-                    return false;
-            }
-
-            return true;
+            byte[] expected = ComputeMac(sequence, fragmentIndex, fragmentCount, payload, offset, length);
+            return expected != null && GostR501113.FixedEquals(expected, tag);
         }
 
         public void Dispose()

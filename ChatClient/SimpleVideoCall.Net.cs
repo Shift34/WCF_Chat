@@ -156,7 +156,7 @@ namespace ChatClient
           if (_crypto == null)
             return;
           _crypto.Protect(sequence, payload, 0, payload.Length);
-          mac = _crypto.ComputeMac(sequence, payload, 0, payload.Length);
+          mac = _crypto.ComputeMac(sequence, i, fragmentCount, payload, 0, payload.Length);
         }
 
         byte[] packet = new byte[HeaderSize + length];
@@ -217,7 +217,7 @@ namespace ChatClient
 
       lock (_cryptoLock)
       {
-        if (_crypto == null || !_crypto.VerifyMac(sequence, payload, 0, payload.Length, mac))
+        if (_crypto == null || !_crypto.VerifyMac(sequence, fragmentIndex, fragmentCount, payload, 0, payload.Length, mac))
           return;
         _crypto.Unprotect(sequence, payload, 0, payload.Length);
       }

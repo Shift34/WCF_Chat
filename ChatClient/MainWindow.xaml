@@ -1162,25 +1162,6 @@
                 </StackPanel>
             </Grid>
 
-            <Grid x:Name="SessionAuthOverlay" Panel.ZIndex="40" Visibility="Collapsed" Background="#D0101014">
-                <Border Background="#232428" CornerRadius="16" Padding="28" MaxWidth="460"
-                        HorizontalAlignment="Center" VerticalAlignment="Center" BorderBrush="#3F4147" BorderThickness="1">
-                    <StackPanel>
-                        <TextBlock Text="Код сеанса" Foreground="#949BA4" FontSize="13"/>
-                        <TextBlock x:Name="SessionAuthCode" Text="000000" Foreground="#F2F3F5" FontSize="40"
-                                   FontWeight="SemiBold" Margin="0,8,0,12"/>
-                        <TextBlock TextWrapping="Wrap" Foreground="#DBDEE1" FontSize="14"
-                                   Text="Сервер только пересылает открытые ключи и сам их не подтверждает. Если он подменит ключи на свои, он сможет читать трафик, но коды на двух экранах разойдутся. Сверьте код с собеседником по другому каналу. Пока код не подтверждён, сообщения не отправляются."/>
-                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
-                            <Button Content="Коды не совпадают" Margin="0,0,8,0" Padding="14,8" Click="RejectSession_Click"
-                                    Background="#ED4245" Foreground="White" BorderThickness="0" Cursor="Hand"/>
-                            <Button Content="Коды совпадают" Padding="14,8" Click="ConfirmSession_Click"
-                                    Background="#23A559" Foreground="White" BorderThickness="0" Cursor="Hand"/>
-                        </StackPanel>
-                    </StackPanel>
-                </Border>
-            </Grid>
-
             <Popup x:Name="PeerVolumePopup"
                AllowsTransparency="True"
                PopupAnimation="Fade"

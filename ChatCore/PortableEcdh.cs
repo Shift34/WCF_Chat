@@ -41,6 +41,17 @@ namespace ChatCore
 
         public byte[] PublicBlob { get; }
 
+        public byte[] ExportPrivateD()
+        {
+            byte[] d = _privateKey.D.ToByteArrayUnsigned();
+            return Pad(d);
+        }
+
+        public byte[] AgreeVko512(byte[] peerBlob, byte[] ukm)
+        {
+            return ChatClient.ProtocolSignal.GostR501113.Vko512FromBlob(ExportPrivateD(), peerBlob, ukm);
+        }
+
         public byte[] DeriveKeyMaterial(byte[] peerBlob)
         {
             var (qx, qy) = EccFullPublicBlob.ReadPoint(peerBlob);
