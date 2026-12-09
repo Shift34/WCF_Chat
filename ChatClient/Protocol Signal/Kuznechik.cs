@@ -170,7 +170,7 @@ namespace ChatClient.ProtocolSignal
         }
     }
 
-    class Kuznechik
+    public class Kuznechik
     {
 
         byte[][] iterC = new byte[32][]; // массив итерационных констант

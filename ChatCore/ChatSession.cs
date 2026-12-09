@@ -8,6 +8,15 @@ using System.Text;
 
 namespace ChatCore
 {
+    public enum ChatPhase
+    {
+        Offline,
+        Ready,
+        Searching,
+        InChat,
+        PeerLeft
+    }
+
     public sealed class ChatLine
     {
         public string Text { get; init; }
@@ -18,7 +27,7 @@ namespace ChatCore
     public sealed class ChatSession : IAsyncDisposable
     {
         private readonly PortableEcdh _ecdh = new PortableEcdh();
-        private readonly GostSignature _signature = new GostSignature();
+        private readonly GostSignature _signature = IdentityStore.LoadOrCreate();
         private ChatHubClient _hub;
         private DirectPeerLink _direct;
         private CancellationTokenSource _directCts;
@@ -26,19 +35,56 @@ namespace ChatCore
         private byte[] _sharedSecret;
         private byte[] _aesKey;
         private byte[] _hmacKey;
+        private byte[] _peerEph;
+        private byte[] _peerIdentity;
+        private SessionEstablishment _session;
+        private bool _sessionReady;
+        private ulong _sendSeq;
+        private readonly ReplayWindow _chatReplay = new ReplayWindow();
+        private readonly ReplayWindow _controlReplay = new ReplayWindow();
         private int _userId = -1;
         private int _peerId = -1;
         private string _pendingHost;
         private int _pendingPort;
         private bool _connectInProgress;
+        private bool _directAnnounced;
         private int _listenPort;
         private string _hubUrl = string.Empty;
 
         public bool CanSend { get; private set; }
         public string Status { get; private set; } = "Не подключено";
+        public ChatPhase Phase { get; private set; } = ChatPhase.Offline;
+        public bool HasCipher => _cipher != null && _aesKey != null;
+        public bool IsDirectConnected => _direct?.IsConnected == true;
+        public bool CanRelay => _hub?.IsConnected == true && _userId >= 0;
+        public string LocalAddress => AdvertiseAddress();
 
         public event Action<string> StatusChanged;
         public event Action<ChatLine> LineAdded;
+        public event Action PhaseChanged;
+        public event Action<string, int> IncomingCall;
+        public event Action<bool, string, int> CallAnswered;
+        public event Action CallEnded;
+        public event Action<byte[], byte[]> VoiceKeysReceived;
+        public event Action<byte[]> VoicePacketReceived;
+        public event Action<string, int> VideoInvited;
+        public event Action<bool, string, int> VideoAccepted;
+        public event Action<byte[]> VideoKeysArrived;
+        public event Action<byte[]> VideoRelayKeys;
+        public event Action VideoRelayInvite;
+        public event Action<bool> VideoRelayAccept;
+        public event Action<byte[]> VideoRelayFrame;
+        public event Action<bool> DirectStateChanged;
+
+        private readonly Queue<byte[]> _videoControlQueue = new Queue<byte[]>();
+        private readonly object _videoQueueLock = new object();
+        private byte[] _latestVideoFrame;
+        private int _videoPumping;
+        private const byte VideoTunnelMagic = 0x71;
+        private const byte VideoTunnelKeys = 1;
+        private const byte VideoTunnelInvite = 2;
+        private const byte VideoTunnelAccept = 3;
+        private const byte VideoTunnelFrame = 4;
 
         public async Task ConnectAsync(string hubUrl)
         {
@@ -47,7 +93,7 @@ namespace ChatCore
             _hub = new ChatHubClient(hubUrl);
             _hub.GetConnectionAndPublicKey += OnPeerKeys;
             _hub.CompareHMAC += OnCompareHmac;
-            _hub.GetConnectionProtocol += OnProtocol;
+            _hub.SessionConfirm += OnSessionConfirm;
             _hub.LeftChat += OnPeerLeft;
             _hub.MessageNotification += text => Add(new ChatLine { Text = text, IsSystem = true });
             _hub.MessageCallBackSigned += OnSignedMessage;
@@ -57,10 +103,30 @@ namespace ChatCore
                 _pendingPort = port;
                 _ = ConnectDirectAsync();
             };
+            _hub.IncomingCall += (_, ip, port) => IncomingCall?.Invoke(ip, port);
+            _hub.CallAnswered += (_, accept, ip, port) => CallAnswered?.Invoke(accept, ip, port);
+            _hub.CallEnded += _ => CallEnded?.Invoke();
+            _hub.ReceiveVoice += (_, data) =>
+            {
+                if (TryDispatchVideoTunnel(data))
+                    return;
+                VoicePacketReceived?.Invoke(data);
+            };
+            _hub.ReceiveVoiceKeys += (_, key, iv) => VoiceKeysReceived?.Invoke(key, iv);
 
             await _hub.StartAsync();
             _userId = await _hub.CreateUserAsync(_ecdh.PublicBlob, _signature.GetPublicKey());
-            SetStatus("Подключено к серверу. Можно искать собеседника.");
+            SetPhase(ChatPhase.Ready);
+            SetStatus("Готов к поиску");
+        }
+
+        public async Task CancelSearchAsync()
+        {
+            if (_hub != null && _userId >= 0)
+                await _hub.RemoveUserSearchAsync(_userId);
+
+            SetPhase(ChatPhase.Ready);
+            SetStatus("Готов к поиску");
         }
 
         public async Task FindAsync()
@@ -69,6 +135,7 @@ namespace ChatCore
                 return;
 
             CanSend = false;
+            SetPhase(ChatPhase.Searching);
             SetStatus("Ищем собеседника…");
             await _hub.ConnectAsync(_userId);
         }
@@ -86,9 +153,10 @@ namespace ChatCore
             }
 
             TearDownDirect();
-            _cipher = null;
+            ResetCrypto();
             _peerId = -1;
-            SetStatus("Вы вышли из чата.");
+            SetPhase(ChatPhase.Ready);
+            SetStatus("Готов к поиску");
         }
 
         public async Task SendAsync(string text)
@@ -98,13 +166,13 @@ namespace ChatCore
 
             byte[] plain = Encoding.UTF8.GetBytes(text.Trim());
             byte[] signature = _signature.Sign(plain);
-            byte[] encrypted = _cipher.KuzEncript(plain, _aesKey);
-            byte[] hmac = SignalProtocolExample.ComputeHmac(_hmacKey, encrypted);
+            ulong seq = _sendSeq++;
+            byte[] body = SessionCrypto.Protect(_cipher, _aesKey, _hmacKey, seq, SessionContentType.Chat, plain, out byte[] hmac);
 
             if (_direct?.IsConnected == true)
-                _direct.SendSignedMessage(hmac, encrypted, signature);
+                _direct.SendSignedMessage(hmac, body, signature);
             else if (_hub != null)
-                await _hub.SendSignedMessageAsync(hmac, encrypted, signature, _userId);
+                await _hub.SendSignedMessageAsync(hmac, body, signature, _userId);
 
             Add(new ChatLine { Text = text.Trim(), IsOwn = true });
         }
@@ -123,55 +191,129 @@ namespace ChatCore
                 return;
             }
 
+            ResetCrypto();
+            _peerEph = publicKey;
+            _peerIdentity = signPublicKey;
             _signature.SetPeerKey(signPublicKey);
-            _sharedSecret = _ecdh.DeriveKeyMaterial(publicKey);
-            _ = SendNonceAsync();
-        }
-
-        private async Task SendNonceAsync()
-        {
-            byte[] nonce = RandomNumberGenerator.GetBytes(32);
-            byte[] hmac = SignalProtocolExample.ComputeHmac(nonce, _sharedSecret);
-            await _hub.SendHashProtocolAsync(nonce, hmac, _userId);
+            _session = new SessionEstablishment();
+            byte[] offer = _session.CreateOffer(
+                _signature,
+                _signature.GetPublicKey(),
+                _ecdh.PublicBlob,
+                signPublicKey,
+                publicKey);
+            _ = _hub.SendHashProtocolAsync(_session.Handshake.OwnUkm, offer, _userId);
         }
 
         private async void OnCompareHmac(byte[] key, byte[] hmac)
         {
-            byte[] test = SignalProtocolExample.ComputeHmac(key, _sharedSecret);
-            bool matches = test.AsSpan().SequenceEqual(hmac);
-            await _hub.SendHashEqualsAsync(matches, _userId);
-        }
-
-        private void OnProtocol(bool ok, int peerId)
-        {
-            if (!ok)
+            bool keysReady = false;
+            try
             {
-                CanSend = false;
-                SetStatus("Не удалось установить защищённый канал.");
+                keysReady = _session != null
+                    && _peerEph != null
+                    && _peerIdentity != null
+                    && _session.AcceptAndDerive(
+                        _signature,
+                        _signature.GetPublicKey(),
+                        _ecdh.PublicBlob,
+                        _peerIdentity,
+                        _peerEph,
+                        key,
+                        hmac,
+                        (eph, ukm) => _ecdh.AgreeVko512(eph, ukm));
+            }
+            catch
+            {
+                keysReady = false;
+            }
+
+            SessionEstablishment attempt = _session;
+            if (!keysReady || _hub == null)
+            {
+                if (_hub != null)
+                    await _hub.SendSessionConfirmAsync(Array.Empty<byte>(), _userId);
+                if (ReferenceEquals(_session, attempt))
+                    FailHandshake();
                 return;
             }
 
-            _peerId = peerId;
-            SignalProtocolExample.DeriveKeys(_sharedSecret, out _aesKey, out _hmacKey);
+            SessionEstablishment session = _session;
+            try
+            {
+                await _hub.SendSessionConfirmAsync(session.CreateConfirmation(), _userId);
+            }
+            catch
+            {
+                FailHandshake();
+                return;
+            }
+
+            if (!ReferenceEquals(_session, session))
+                return;
+            if (session.ConsiderPending(out bool established, out int peerId))
+                FinishHandshake(established, peerId);
+        }
+
+        private void OnSessionConfirm(byte[] tag, int peerId)
+        {
+            if (_session == null || _sessionReady)
+                return;
+            if (!_session.ConsiderConfirmation(tag, peerId, out bool established))
+                return;
+
+            FinishHandshake(established, peerId);
+        }
+
+        private void FinishHandshake(bool established, int peerId)
+        {
+            if (_sessionReady)
+                return;
+            if (!established || _session == null || _session.MacKey == null)
+            {
+                FailHandshake();
+                return;
+            }
+
+            _sessionReady = true;
+            _sharedSecret = _session.SharedSecret;
+            _aesKey = _session.EncryptionKey;
+            _hmacKey = _session.MacKey;
             _cipher = new Kuznechik();
+            _sendSeq = 0;
+            _chatReplay.Reset();
+            _controlReplay.Reset();
+            _peerId = peerId;
             CanSend = true;
-            SetStatus("Собеседник на связи.");
-            Add(new ChatLine { Text = "Защищённый канал установлен.", IsSystem = true });
+            SetPhase(ChatPhase.InChat);
+            SetStatus("Собеседник на связи");
+            Add(new ChatLine { Text = "Защищённый канал установлен (VKO / Р 50.1.113—2016).", IsSystem = true });
+            Add(new ChatLine { Text = _session.Handshake.TrustText(), IsSystem = true });
             _ = BeginDirectAsync();
+        }
+
+        private void FailHandshake()
+        {
+            if (_sessionReady)
+                return;
+
+            CanSend = false;
+            ResetCrypto();
+            SetPhase(ChatPhase.Ready);
+            SetStatus("Не удалось установить защищённый канал");
         }
 
         private void OnSignedMessage(byte[] hmac, string caption, byte[] bytes, byte[] signature)
         {
-            if (_cipher == null || hmac == null || bytes == null)
+            if (!_sessionReady || _cipher == null || hmac == null || bytes == null)
                 return;
 
-            if (!SignalProtocolExample.ComputeHmac(_hmacKey, bytes).AsSpan().SequenceEqual(hmac))
+            if (!SessionCrypto.Open(_cipher, _aesKey, _hmacKey, _chatReplay, SessionContentType.Chat, bytes, hmac, out byte[] plain, out _))
             {
-                Add(new ChatLine { Text = "Поддельное сообщение", IsSystem = true });
+                Add(new ChatLine { Text = "Поддельное или повторённое сообщение", IsSystem = true });
                 return;
             }
 
-            byte[] plain = _cipher.KuzDecript(bytes, _aesKey);
             bool valid = _signature.Verify(plain, signature);
             string text = Encoding.UTF8.GetString(plain);
             if (!valid)
@@ -184,7 +326,9 @@ namespace ChatCore
         {
             CanSend = false;
             TearDownDirect();
-            SetStatus("Собеседник отключился.");
+            CallEnded?.Invoke();
+            SetPhase(ChatPhase.PeerLeft);
+            SetStatus("Собеседник отключился");
             Add(new ChatLine { Text = "Собеседник покинул чат.", IsSystem = true });
         }
 
@@ -193,6 +337,7 @@ namespace ChatCore
             TearDownDirect();
             _direct = new DirectPeerLink();
             _direct.SignedMessageReceived += (hmac, bytes, signature) => OnSignedMessage(hmac, string.Empty, bytes, signature);
+            AttachCall(_direct);
             _directCts = new CancellationTokenSource();
             string advertise = AdvertiseAddress();
 
@@ -207,6 +352,7 @@ namespace ChatCore
                     await _direct.AcceptIncomingAsync(_directCts.Token);
                     await _hub.NotifyDirectLinkReadyAsync(_userId);
                     Add(new ChatLine { Text = "Прямой канал активен.", IsSystem = true });
+                    PublishDirect(true);
                 }
                 catch (OperationCanceledException)
                 {
@@ -241,6 +387,7 @@ namespace ChatCore
                 {
                     await _hub.NotifyDirectLinkReadyAsync(_userId);
                     Add(new ChatLine { Text = "Прямой канал активен.", IsSystem = true });
+                    PublishDirect(true);
                 }
             }
             finally
@@ -256,6 +403,16 @@ namespace ChatCore
             _directCts = null;
             _direct?.Dispose();
             _direct = null;
+            PublishDirect(false);
+        }
+
+        private void PublishDirect(bool up)
+        {
+            if (_directAnnounced == up)
+                return;
+
+            _directAnnounced = up;
+            DirectStateChanged?.Invoke(up);
         }
 
         private async Task<bool> TryConnect(string host, int port)
@@ -315,10 +472,233 @@ namespace ChatCore
             await Task.Run(() => hub.Dispose());
         }
 
+        private void SetPhase(ChatPhase phase)
+        {
+            Phase = phase;
+            PhaseChanged?.Invoke();
+        }
+
         private void SetStatus(string text)
         {
             Status = text;
             StatusChanged?.Invoke(text);
+        }
+
+        public void Notify(string text) => Add(new ChatLine { Text = text, IsSystem = true });
+
+        public byte[] Seal(byte[] plain)
+        {
+            if (_cipher == null || _aesKey == null || _hmacKey == null)
+                throw new InvalidOperationException("Сеансовый ключ шифрования ещё не выведен.");
+
+            ulong seq = _sendSeq++;
+            return SessionCrypto.WrapBlob(_cipher, _aesKey, _hmacKey, seq, SessionContentType.Control, plain);
+        }
+
+        public byte[] OpenSeal(byte[] blob)
+        {
+            if (_cipher == null || _aesKey == null || _hmacKey == null || blob == null)
+                return null;
+
+            return SessionCrypto.OpenBlob(_cipher, _aesKey, _hmacKey, _controlReplay, SessionContentType.Control, blob, out byte[] plain)
+                ? plain
+                : null;
+        }
+
+        private void ResetCrypto()
+        {
+            _cipher = null;
+            _aesKey = null;
+            _hmacKey = null;
+            _sharedSecret = null;
+            _peerEph = null;
+            _peerIdentity = null;
+            _session = null;
+            _sessionReady = false;
+            _sendSeq = 0;
+            _chatReplay.Reset();
+            _controlReplay.Reset();
+        }
+
+        public void RelayVoice(byte[] packet)
+        {
+            if (packet == null || IsDirectConnected)
+                return;
+
+            _hub?.RelayVoice(_userId, packet);
+        }
+
+        public Task SendCallRequestAsync(string ip, int port) =>
+            SendCallAsync(() => _direct.SendCallRequest(ip, port), () => _hub.SendCallRequestAsync(_userId, ip, port));
+
+        public Task SendCallAnswerAsync(bool accept, string ip, int port) =>
+            SendCallAsync(() => _direct.SendCallAnswer(accept, ip, port), () => _hub.SendCallAnswerAsync(_userId, accept, ip, port));
+
+        public Task SendCallEndAsync() =>
+            SendCallAsync(() => _direct.SendCallEnd(), () => _hub.SendCallEndAsync(_userId));
+
+        public Task SendVoiceKeysAsync(byte[] protectedKey, byte[] iv) =>
+            SendCallAsync(() => _direct.SendVoiceKeys(protectedKey, iv), () => _hub.SendVoiceKeysAsync(_userId, protectedKey, iv));
+
+        public void SendVideoInvite(string host, int port)
+        {
+            if (IsDirectConnected)
+            {
+                _direct.SendVideoInvite(host, port);
+                return;
+            }
+
+            SendVideoTunnel(VideoTunnelInvite, Array.Empty<byte>());
+        }
+
+        public void SendVideoAccept(bool accept, string host, int port)
+        {
+            if (IsDirectConnected)
+            {
+                _direct.SendVideoAccept(accept, host, port);
+                return;
+            }
+
+            SendVideoTunnel(VideoTunnelAccept, new[] { (byte)(accept ? 1 : 0) });
+        }
+
+        public void SendVideoKeys(byte[] protectedBlob)
+        {
+            if (IsDirectConnected)
+            {
+                _direct.SendVideoKeys(protectedBlob);
+                return;
+            }
+
+            SendVideoTunnel(VideoTunnelKeys, protectedBlob);
+        }
+
+        public void SendVideoFrame(byte[] packet) => SendVideoTunnel(VideoTunnelFrame, packet);
+
+        private void SendVideoTunnel(byte kind, byte[] payload)
+        {
+            if (!CanRelay)
+                return;
+
+            payload ??= Array.Empty<byte>();
+            var packet = new byte[2 + payload.Length];
+            packet[0] = VideoTunnelMagic;
+            packet[1] = kind;
+            if (payload.Length > 0)
+                Buffer.BlockCopy(payload, 0, packet, 2, payload.Length);
+            if (kind == VideoTunnelFrame)
+            {
+                Volatile.Write(ref _latestVideoFrame, packet);
+                _ = PumpVideoTunnelAsync();
+                return;
+            }
+
+            lock (_videoQueueLock)
+                _videoControlQueue.Enqueue(packet);
+            _ = PumpVideoTunnelAsync();
+        }
+
+        private async Task PumpVideoTunnelAsync()
+        {
+            if (Interlocked.Exchange(ref _videoPumping, 1) == 1)
+                return;
+
+            try
+            {
+                while (CanRelay && _hub != null)
+                {
+                    byte[] next = null;
+                    lock (_videoQueueLock)
+                    {
+                        if (_videoControlQueue.Count > 0)
+                            next = _videoControlQueue.Dequeue();
+                    }
+
+                    if (next == null)
+                        next = Interlocked.Exchange(ref _latestVideoFrame, null);
+                    if (next == null)
+                        return;
+
+                    try
+                    {
+                        await _hub.RelayVoiceAsync(_userId, next).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _videoPumping, 0);
+                bool more;
+                lock (_videoQueueLock)
+                    more = _videoControlQueue.Count > 0;
+                if (more || Volatile.Read(ref _latestVideoFrame) != null)
+                    _ = PumpVideoTunnelAsync();
+            }
+        }
+
+        private bool TryDispatchVideoTunnel(byte[] packet)
+        {
+            if (packet == null || packet.Length < 2 || packet[0] != VideoTunnelMagic)
+                return false;
+
+            byte kind = packet[1];
+            if (kind == VideoTunnelKeys)
+            {
+                var blob = new byte[packet.Length - 2];
+                Buffer.BlockCopy(packet, 2, blob, 0, blob.Length);
+                VideoRelayKeys?.Invoke(blob);
+                return true;
+            }
+
+            if (kind == VideoTunnelInvite)
+            {
+                VideoRelayInvite?.Invoke();
+                return true;
+            }
+
+            if (kind == VideoTunnelAccept)
+            {
+                VideoRelayAccept?.Invoke(packet.Length > 2 && packet[2] != 0);
+                return true;
+            }
+
+            if (kind == VideoTunnelFrame)
+            {
+                var frame = new byte[packet.Length - 2];
+                Buffer.BlockCopy(packet, 2, frame, 0, frame.Length);
+                VideoRelayFrame?.Invoke(frame);
+                return true;
+            }
+
+            return true;
+        }
+
+        private Task SendCallAsync(Action directSend, Func<Task> hubSend)
+        {
+            if (_direct?.IsConnected == true)
+            {
+                directSend();
+                return Task.CompletedTask;
+            }
+
+            if (_hub == null)
+                return Task.CompletedTask;
+
+            return hubSend();
+        }
+
+        private void AttachCall(DirectPeerLink link)
+        {
+            link.CallRequestReceived += (ip, port) => IncomingCall?.Invoke(ip, port);
+            link.CallAnswerReceived += (accept, ip, port) => CallAnswered?.Invoke(accept, ip, port);
+            link.CallEndReceived += () => CallEnded?.Invoke();
+            link.VoiceKeysReceived += (key, iv) => VoiceKeysReceived?.Invoke(key, iv);
+            link.VideoInviteReceived += (host, port) => VideoInvited?.Invoke(host, port);
+            link.VideoAcceptReceived += (accept, host, port) => VideoAccepted?.Invoke(accept, host, port);
+            link.VideoKeysReceived += blob => VideoKeysArrived?.Invoke(blob);
         }
 
         private void Add(ChatLine line) => LineAdded?.Invoke(line);

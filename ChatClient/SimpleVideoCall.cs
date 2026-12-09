@@ -3,6 +3,7 @@ using AForge.Video.DirectShow;
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Net;
@@ -19,13 +20,16 @@ namespace ChatClient
         private const byte Magic = 0x02;
         private const int HeaderSize = 22;
         private const int MaxPayload = 1100;
-        private const int CaptureWidth = 320;
-        private const int CaptureHeight = 240;
-        private const int TargetFpsMs = 100;
+        private const int MaxRelayJpeg = 180 * 1024;
+        private const int CaptureWidth = 640;
+        private const int CaptureHeight = 480;
+        private const int TargetFpsMs = 33;
+        private const long JpegQuality = 80L;
 
         private UdpClient _udpClient;
         private VideoCaptureDevice _camera;
         private IPEndPoint _remoteEndPoint;
+        private volatile Action<byte[]> _relaySend;
         private GostVideoFrameCrypto _crypto;
         private readonly object _cryptoLock = new object();
         private readonly object _sendLock = new object();
@@ -70,7 +74,19 @@ namespace ChatClient
             if (string.IsNullOrWhiteSpace(ip) || port <= 0)
                 return;
 
+            _relaySend = null;
             _remoteEndPoint = new IPEndPoint(IPAddress.Parse(ip), port);
+        }
+
+        public void UseServerRelay(Action<byte[]> send)
+        {
+            _remoteEndPoint = null;
+            _relaySend = send;
+        }
+
+        public void IngestPacket(byte[] packet)
+        {
+            ProcessPacket(packet);
         }
 
         public void SetSessionKeys(byte[] sessionKey, byte[] iv, byte[] macKey)
@@ -142,7 +158,7 @@ namespace ChatClient
 
         private void OnNewFrame(object sender, NewFrameEventArgs eventArgs)
         {
-            if (!_active || _remoteEndPoint == null || _udpClient == null)
+            if (!_active || (_relaySend == null && (_remoteEndPoint == null || _udpClient == null)))
                 return;
 
             if ((DateTime.UtcNow - _lastCaptureUtc).TotalMilliseconds < TargetFpsMs)
@@ -153,10 +169,13 @@ namespace ChatClient
             try
             {
                 using (Bitmap frame = (Bitmap)eventArgs.Frame.Clone())
-                using (Bitmap scaled = new Bitmap(frame, CaptureWidth, CaptureHeight))
+                using (Bitmap scaled = new Bitmap(CaptureWidth, CaptureHeight))
+                using (Graphics graphics = Graphics.FromImage(scaled))
                 using (MemoryStream jpegStream = new MemoryStream())
                 {
-                    scaled.Save(jpegStream, ImageFormat.Jpeg);
+                    graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    graphics.DrawImage(frame, 0, 0, CaptureWidth, CaptureHeight);
+                    SaveJpeg(scaled, jpegStream);
                     byte[] jpeg = jpegStream.ToArray();
                     PostLocalPreview(jpeg);
                     SendFrame(jpeg);
@@ -168,15 +187,46 @@ namespace ChatClient
             }
         }
 
+        private static void SaveJpeg(Bitmap bitmap, Stream stream)
+        {
+            ImageCodecInfo encoder = null;
+            ImageCodecInfo[] codecs = ImageCodecInfo.GetImageEncoders();
+            for (int i = 0; i < codecs.Length; i++)
+            {
+                if (codecs[i].MimeType == "image/jpeg")
+                {
+                    encoder = codecs[i];
+                    break;
+                }
+            }
+
+            if (encoder == null)
+            {
+                bitmap.Save(stream, ImageFormat.Jpeg);
+                return;
+            }
+
+            using (var parameters = new EncoderParameters(1))
+            {
+                parameters.Param[0] = new EncoderParameter(Encoder.Quality, JpegQuality);
+                bitmap.Save(stream, encoder, parameters);
+            }
+        }
+
         private void SendFrame(byte[] jpeg)
         {
+            Action<byte[]> relay = _relaySend;
+            if (relay != null && (jpeg.Length == 0 || jpeg.Length > MaxRelayJpeg))
+                return;
+
             long sequence = Interlocked.Increment(ref _frameSequence);
-            int fragmentCount = (jpeg.Length + MaxPayload - 1) / MaxPayload;
+            int limit = relay != null ? jpeg.Length : MaxPayload;
+            int fragmentCount = (jpeg.Length + limit - 1) / limit;
 
             for (int i = 0; i < fragmentCount; i++)
             {
-                int offset = i * MaxPayload;
-                int length = Math.Min(MaxPayload, jpeg.Length - offset);
+                int offset = i * limit;
+                int length = Math.Min(limit, jpeg.Length - offset);
                 byte[] payload = new byte[length];
                 Array.Copy(jpeg, offset, payload, 0, length);
 
@@ -186,7 +236,7 @@ namespace ChatClient
                     if (_crypto == null)
                         return;
                     _crypto.Protect(sequence, payload, 0, payload.Length);
-                    mac = _crypto.ComputeMac(sequence, payload, 0, payload.Length);
+                    mac = _crypto.ComputeMac(sequence, i, fragmentCount, payload, 0, payload.Length);
                 }
 
                 byte[] packet = new byte[HeaderSize + length];
@@ -197,6 +247,12 @@ namespace ChatClient
                 Array.Copy(BitConverter.GetBytes((ushort)fragmentCount), 0, packet, 12, 2);
                 Array.Copy(mac, 0, packet, 14, 8);
                 Array.Copy(payload, 0, packet, HeaderSize, length);
+
+                if (relay != null)
+                {
+                    relay(packet);
+                    continue;
+                }
 
                 lock (_sendLock)
                     _udpClient?.Send(packet, packet.Length, _remoteEndPoint);
@@ -227,7 +283,7 @@ namespace ChatClient
 
         private void ProcessPacket(byte[] packet)
         {
-            if (packet == null || packet.Length < HeaderSize || packet[0] != Magic)
+            if (packet == null || packet.Length < HeaderSize || packet[0] != Magic || packet[1] != 0x01)
                 return;
 
             long sequence = BitConverter.ToInt64(packet, 2);
@@ -247,7 +303,7 @@ namespace ChatClient
 
             lock (_cryptoLock)
             {
-                if (_crypto == null || !_crypto.VerifyMac(sequence, payload, 0, payload.Length, mac))
+                if (_crypto == null || !_crypto.VerifyMac(sequence, fragmentIndex, fragmentCount, payload, 0, payload.Length, mac))
                     return;
                 _crypto.Unprotect(sequence, payload, 0, payload.Length);
             }
@@ -268,6 +324,12 @@ namespace ChatClient
                 frame = assembly.Build();
                 _assemblies.Remove(sequence);
                 TrimAssemblies();
+            }
+
+            lock (_cryptoLock)
+            {
+                if (_crypto == null || !_crypto.AcceptFrame(sequence))
+                    return;
             }
 
             PostRemotePreview(frame);

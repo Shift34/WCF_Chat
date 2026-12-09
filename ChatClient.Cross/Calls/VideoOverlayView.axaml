@@ -1,0 +1,88 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="ChatClient.Cross.VideoOverlayView"
+             Background="#FF1E1F22"
+             ZIndex="15"
+             IsVisible="False">
+  <UserControl.Styles>
+    <Style Selector="Button.round">
+      <Setter Property="Width" Value="52"/>
+      <Setter Property="Height" Value="52"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="CornerRadius" Value="26"/>
+      <Setter Property="Background" Value="#4E5058"/>
+      <Setter Property="Foreground" Value="#F2F3F5"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Margin" Value="4,0"/>
+    </Style>
+    <Style Selector="Button.round:pointerover">
+      <Setter Property="Background" Value="#6D6F78"/>
+    </Style>
+    <Style Selector="Button.round Path.glyph">
+      <Setter Property="Fill" Value="{Binding $parent[Button].Foreground}"/>
+      <Setter Property="Stretch" Value="Uniform"/>
+      <Setter Property="Width" Value="20"/>
+      <Setter Property="Height" Value="20"/>
+    </Style>
+    <Style Selector="Button.hang">
+      <Setter Property="Width" Value="52"/>
+      <Setter Property="Height" Value="52"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="CornerRadius" Value="26"/>
+      <Setter Property="Background" Value="#ED4245"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Margin" Value="4,0"/>
+    </Style>
+    <Style Selector="Button.hang:pointerover">
+      <Setter Property="Background" Value="#F26B6D"/>
+    </Style>
+  </UserControl.Styles>
+
+  <Grid RowDefinitions="Auto,*,Auto">
+    <Border Padding="20,16,20,12" Background="#111214">
+      <Grid ColumnDefinitions="*,Auto">
+        <StackPanel>
+          <TextBlock Text="Видеозвонок" Foreground="#949BA4" FontSize="12" FontWeight="SemiBold"/>
+          <TextBlock Text="Собеседник" Foreground="#F2F3F5" FontSize="16" FontWeight="SemiBold" Margin="0,2,0,0"/>
+        </StackPanel>
+        <TextBlock Grid.Column="1" Text="P2P · ГОСТ" Foreground="#5865F2" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
+      </Grid>
+    </Border>
+
+    <Grid Grid.Row="1" Background="#000000">
+      <Image x:Name="RemoteImage" Stretch="Uniform"/>
+      <Border HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="16" Width="220" Height="124" CornerRadius="8" Background="#2B2D31" BorderBrush="#1E1F22" BorderThickness="3" BoxShadow="0 4 24 0 #80000000">
+        <Grid>
+          <Image x:Name="LocalImage" Stretch="Uniform"/>
+          <Border x:Name="LocalAvatar" Background="#2B2D31" IsVisible="False"/>
+          <Border VerticalAlignment="Bottom" Background="#99000000" Padding="8,4">
+            <TextBlock Text="Вы" Foreground="#F2F3F5" FontSize="11" FontWeight="SemiBold"/>
+          </Border>
+        </Grid>
+      </Border>
+    </Grid>
+
+    <Border Grid.Row="2" Padding="0,16,0,20" HorizontalAlignment="Center">
+      <Border Background="#111214" CornerRadius="32" Padding="10,8" BorderBrush="#3F4147" BorderThickness="1">
+        <StackPanel Orientation="Horizontal">
+          <Button x:Name="MuteButton" Classes="round" Click="Mute_Click" ToolTip.Tip="Микрофон">
+            <Path Classes="glyph" Data="M12,14c1.66,0 3,-1.34 3,-3V5c0,-1.66 -1.34,-3 -3,-3s-3,1.34 -3,3v6c0,1.66 1.34,3 3,3z M17,11c0,2.76 -2.24,5 -5,5s-5,-2.24 -5,-5H5c0,3.53 2.61,6.43 6,6.92V21h2v-3.08c3.39,-0.49 6,-3.39 6,-6.92h-2z"/>
+          </Button>
+          <Button Classes="round" Click="End_Click" ToolTip.Tip="Выключить камеру">
+            <Path Classes="glyph" Data="M17,10.5V7c0,-0.55 -0.45,-1 -1,-1H4c-0.55,0 -1,0.45 -1,1v10c0,0.55 0.45,1 1,1h12c0.55,0 1,-0.45 1,-1v-3.5l4,4v-11l-4,4z"/>
+          </Button>
+          <Button Classes="hang" Click="End_Click" ToolTip.Tip="Завершить видеозвонок">
+            <Path Fill="White" Width="20" Height="20" Stretch="Uniform" RenderTransformOrigin="50%,50%"
+                  Data="M6.62,10.79c1.44,2.83 3.76,5.14 6.59,6.59l2.2,-2.2c0.27,-0.27 0.67,-0.36 1.02,-0.24 1.12,0.37 2.33,0.57 3.57,0.57 0.55,0 1,0.45 1,1V20c0,0.55 -0.45,1 -1,1C10.61,21 3,13.39 3,4c0,-0.55 0.45,-1 1,-1h3.5c0.55,0 1,0.45 1,1 0,1.25 0.2,2.45 0.57,3.57 0.11,0.35 0.03,0.74 -0.25,1.02l-2.2,2.2z">
+              <Path.RenderTransform>
+                <RotateTransform Angle="135"/>
+              </Path.RenderTransform>
+            </Path>
+          </Button>
+        </StackPanel>
+      </Border>
+    </Border>
+  </Grid>
+</UserControl>

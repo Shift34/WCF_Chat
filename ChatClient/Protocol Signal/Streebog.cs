@@ -269,6 +269,12 @@ namespace ChatClient.ProtocolSignal
 
         public byte[] GetHash(byte[] message)
         {
+            // Р 50.1.113—2016 и RFC 7836 считают «Стрибог» в порядке байт CryptoPro:
+            // сообщение и результат разворачиваются относительно записи примеров RFC 6986.
+            message ??= Array.Empty<byte>();
+            message = (byte[])message.Clone();
+            Array.Reverse(message);
+
             byte[] paddedMes = new byte[64];
             int len = message.Length * 8;
             byte[] h = new byte[64];
@@ -327,13 +333,15 @@ namespace ChatClient.ProtocolSignal
             h = G_n(N_0, h, N);
             h = G_n(N_0, h, Sigma);
             if (outLen == 512)
-                return h;
-            else
             {
-                byte[] h256 = new byte[32];
-                Array.Copy(h, 0, h256, 0, 32);
-                return h256;
+                Array.Reverse(h);
+                return h;
             }
+
+            byte[] h256 = new byte[32];
+            Array.Copy(h, 0, h256, 0, 32);
+            Array.Reverse(h256);
+            return h256;
         }
     }
 }

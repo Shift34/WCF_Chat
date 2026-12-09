@@ -19,5 +19,10 @@
     <Compile Include="..\ChatClient\Protocol Signal\HMAC.cs" Link="Crypto\HMAC.cs" />
     <Compile Include="..\ChatClient\Protocol Signal\Program.cs" Link="Crypto\Program.cs" />
     <Compile Include="..\ChatClient\Protocol Signal\GostCurve.cs" Link="Crypto\GostCurve.cs" />
+    <Compile Include="..\ChatClient\Protocol Signal\GostR501113.cs" Link="Crypto\GostR501113.cs" />
+    <Compile Include="..\ChatClient\Protocol Signal\SessionCrypto.cs" Link="Crypto\SessionCrypto.cs" />
+    <Compile Include="..\ChatClient\Protocol Signal\SessionHandshake.cs" Link="Crypto\SessionHandshake.cs" />
+    <Compile Include="..\ChatClient\Protocol Signal\IdentityStore.cs" Link="Crypto\IdentityStore.cs" />
+    <Compile Include="..\ChatClient\GostVideoFrameCrypto.cs" Link="Crypto\GostVideoFrameCrypto.cs" />
   </ItemGroup>
 </Project>

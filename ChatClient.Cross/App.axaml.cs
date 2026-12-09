@@ -16,7 +16,7 @@ namespace ChatClient.Cross
             if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
                 desktop.MainWindow = new MainWindow();
             else if (ApplicationLifetime is ISingleViewApplicationLifetime single)
-                single.MainView = new MainView();
+                single.MainView = new ChatShellView();
 
             base.OnFrameworkInitializationCompleted();
         }

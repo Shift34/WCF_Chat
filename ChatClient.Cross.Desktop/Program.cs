@@ -8,6 +8,7 @@ namespace ChatClient.Cross.Desktop
         [STAThread]
         public static void Main(string[] args)
         {
+            CallDevices.Shared = new DesktopCallDevices();
             BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
         }
 
