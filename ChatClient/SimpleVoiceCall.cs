@@ -17,6 +17,7 @@ namespace ChatClient
         private const int PrerollMs = 40;
 
         private UdpClient _udpClient;
+        private readonly IVoiceAudioBackend _audioBackend;
         private WaveInEvent _microphone;
         private IWavePlayer _speaker;
         private BufferedWaveProvider _waveProvider;
@@ -30,6 +31,7 @@ namespace ChatClient
         private bool _useMicrophone = true;
         private bool _captureMuted;
         private bool _encryptionEnabled = true;
+        private byte[] _headerMacKey;
         private long _packetCounter;
         private long _lastPlayedPacket = -1;
         private int _volumeTick;
@@ -43,10 +45,17 @@ namespace ChatClient
         public event Action<string> OnStatusChanged;
         public event Action<float> OnVolumeChanged;
 
-        public SimpleVoiceCall(ChatHubClient serviceClient, int userId)
+        public SimpleVoiceCall(ChatHubClient serviceClient, int userId, IVoiceAudioBackend audioBackend = null)
         {
             _serviceClient = serviceClient;
             _userId = userId;
+            _audioBackend = audioBackend;
+
+            if (_audioBackend != null)
+            {
+                _audioBackend.CaptureDataAvailable += OnCaptureData;
+                return;
+            }
 
             var format = new WaveFormat(SampleRate, 16, 1);
 
@@ -79,6 +88,8 @@ namespace ChatClient
             _useMicrophone = enabled;
         }
 
+        public bool AuthenticateHeaders { get; set; }
+
         public void SetEncryptionEnabled(bool enabled)
         {
             _encryptionEnabled = enabled;
@@ -92,6 +103,7 @@ namespace ChatClient
                 _receiveCrypto?.Dispose();
                 _sendCrypto = new VoicePacketCrypto(sessionKey, iv);
                 _receiveCrypto = new VoicePacketCrypto(sessionKey, iv);
+                _headerMacKey = (byte[])sessionKey.Clone();
             }
         }
 
@@ -141,7 +153,12 @@ namespace ChatClient
             _lastPlayedPacket = -1;
             _cleanup.Reset();
             if (_useMicrophone)
-                _microphone.StartRecording();
+            {
+                if (_audioBackend != null)
+                    _audioBackend.StartCapture();
+                else
+                    _microphone.StartRecording();
+            }
         }
 
         public Task StartCall(string remoteIP, int port)
@@ -177,7 +194,9 @@ namespace ChatClient
         public void SetSpeakerVolume(float volume)
         {
             volume = Math.Max(0, Math.Min(1, volume));
-            if (_speaker is WaveOutEvent waveOut)
+            if (_audioBackend != null)
+                _audioBackend.SetVolume(volume);
+            else if (_speaker is WaveOutEvent waveOut)
                 waveOut.Volume = volume;
         }
 
@@ -186,17 +205,34 @@ namespace ChatClient
             _isActive = false;
             _playbackStarted = false;
             _udpPathAnnounced = false;
-            try { _microphone?.StopRecording(); } catch { }
-            try { _speaker?.Stop(); } catch { }
-            try { _waveProvider?.ClearBuffer(); } catch { }
+            if (_audioBackend != null)
+            {
+                try { _audioBackend.StopCapture(); } catch { }
+                try { _audioBackend.StopPlayback(); } catch { }
+                try { _audioBackend.ClearPlayback(); } catch { }
+            }
+            else
+            {
+                try { _microphone?.StopRecording(); } catch { }
+                try { _speaker?.Stop(); } catch { }
+                try { _waveProvider?.ClearBuffer(); } catch { }
+            }
             CloseUdp();
         }
 
         public void Dispose()
         {
             HangUp();
-            _microphone?.Dispose();
-            _speaker?.Dispose();
+            if (_audioBackend != null)
+            {
+                _audioBackend.CaptureDataAvailable -= OnCaptureData;
+                _audioBackend.Dispose();
+            }
+            else
+            {
+                _microphone?.Dispose();
+                _speaker?.Dispose();
+            }
             _sendCrypto?.Dispose();
             _receiveCrypto?.Dispose();
         }
@@ -223,9 +259,12 @@ namespace ChatClient
             }
         }
 
-        private void OnMicrophoneData(object sender, WaveInEventArgs e)
+        private void OnMicrophoneData(object sender, WaveInEventArgs e) =>
+            OnCaptureData(e.Buffer, e.BytesRecorded);
+
+        private void OnCaptureData(byte[] buffer, int bytesRecorded)
         {
-            if (!_isActive || e.BytesRecorded <= 0 || (e.BytesRecorded & 1) != 0)
+            if (!_isActive || bytesRecorded <= 0 || (bytesRecorded & 1) != 0 || buffer == null)
                 return;
 
             if (_captureMuted)
@@ -240,28 +279,30 @@ namespace ChatClient
                 if (_encryptionEnabled && _sendCrypto == null)
                     return;
 
-                if (e.BytesRecorded > _captureCopy.Length)
+                if (bytesRecorded > _captureCopy.Length)
                     return;
 
-                Array.Copy(e.Buffer, 0, _captureCopy, 0, e.BytesRecorded);
-                _cleanup.ProcessCapture(_captureCopy, e.BytesRecorded, _sameMachine);
+                Array.Copy(buffer, 0, _captureCopy, 0, bytesRecorded);
+                _cleanup.ProcessCapture(_captureCopy, bytesRecorded, _sameMachine);
 
                 if ((_volumeTick++ & 3) == 0)
-                    ReportVolume(_captureCopy, e.BytesRecorded);
+                    ReportVolume(_captureCopy, bytesRecorded);
 
                 long packetNumber = Interlocked.Increment(ref _packetCounter) - 1;
-                byte[] packet = new byte[e.BytesRecorded + 10];
+                byte[] packet = new byte[bytesRecorded + 10];
                 packet[0] = 0x01;
                 bool encrypt = _encryptionEnabled && _sendCrypto != null;
                 packet[1] = (byte)(encrypt ? 0x01 : 0x00);
                 Array.Copy(BitConverter.GetBytes(packetNumber), 0, packet, 2, 8);
-                Array.Copy(_captureCopy, 0, packet, 10, e.BytesRecorded);
+                Array.Copy(_captureCopy, 0, packet, 10, bytesRecorded);
 
                 if (encrypt)
                 {
                     lock (_cryptoLock)
-                        _sendCrypto.XorPacket(packet, 10, e.BytesRecorded, packetNumber);
+                        _sendCrypto.XorPacket(packet, 10, bytesRecorded, packetNumber);
                 }
+
+                packet = SealVoicePacket(packet);
 
                 if (_udpClient != null && _remoteEndPoint != null)
                     _udpClient.Send(packet, packet.Length, _remoteEndPoint);
@@ -327,9 +368,59 @@ namespace ChatClient
             }
         }
 
+        private byte[] SealVoicePacket(byte[] packet)
+        {
+            if (!AuthenticateHeaders)
+                return packet;
+
+            byte[] mac;
+            lock (_cryptoLock)
+            {
+                if (_headerMacKey == null)
+                    return packet;
+                mac = SignalProtocolExample.ComputeHmac(_headerMacKey, packet);
+            }
+
+            var sealedPacket = new byte[packet.Length + mac.Length];
+            Buffer.BlockCopy(packet, 0, sealedPacket, 0, packet.Length);
+            Buffer.BlockCopy(mac, 0, sealedPacket, packet.Length, mac.Length);
+            return sealedPacket;
+        }
+
+        private bool TryOpenVoicePacket(byte[] packet, out byte[] body)
+        {
+            body = packet;
+            if (!AuthenticateHeaders)
+                return packet != null && packet.Length >= 12;
+
+            if (packet == null || packet.Length < 12 + 32)
+                return false;
+
+            var mac = new byte[32];
+            body = new byte[packet.Length - 32];
+            Buffer.BlockCopy(packet, 0, body, 0, body.Length);
+            Buffer.BlockCopy(packet, body.Length, mac, 0, 32);
+            byte[] expected;
+            lock (_cryptoLock)
+            {
+                if (_headerMacKey == null)
+                    return false;
+                expected = SignalProtocolExample.ComputeHmac(_headerMacKey, body);
+            }
+
+            int diff = 0;
+            for (int i = 0; i < 32; i++)
+                diff |= expected[i] ^ mac[i];
+            return diff == 0;
+        }
+
         private void PlayPacket(byte[] packet)
         {
-            if (packet == null || packet.Length < 12 || _waveProvider == null)
+            if (!TryOpenVoicePacket(packet, out packet))
+                return;
+            if (packet == null || packet.Length < 12)
+                return;
+            if (_audioBackend == null && _waveProvider == null)
                 return;
 
             try
@@ -366,12 +457,21 @@ namespace ChatClient
 
                 _cleanup.ProcessPlayback(audio, audio.Length, _sameMachine);
 
-                int buffered = _waveProvider.BufferedBytes;
-                if (buffered > MaxBufferMs * BytesPerMillisecond)
-                    return;
-
-                _waveProvider.AddSamples(audio, 0, audio.Length);
-                StartPlaybackIfReady();
+                if (_audioBackend != null)
+                {
+                    if (_audioBackend.BufferedPlaybackBytes > MaxBufferMs * BytesPerMillisecond)
+                        return;
+                    _audioBackend.EnqueuePlayback(audio);
+                    StartPlaybackIfReady();
+                }
+                else
+                {
+                    int buffered = _waveProvider.BufferedBytes;
+                    if (buffered > MaxBufferMs * BytesPerMillisecond)
+                        return;
+                    _waveProvider.AddSamples(audio, 0, audio.Length);
+                    StartPlaybackIfReady();
+                }
             }
             catch (Exception ex)
             {
@@ -386,7 +486,12 @@ namespace ChatClient
                 return;
 
             int bytes = packets * frameBytes;
-            int room = MaxBufferMs * BytesPerMillisecond - _waveProvider.BufferedBytes;
+            int room = MaxBufferMs * BytesPerMillisecond;
+            if (_audioBackend != null)
+                room -= _audioBackend.BufferedPlaybackBytes;
+            else
+                room -= _waveProvider.BufferedBytes;
+
             if (room <= 0)
                 return;
 
@@ -395,12 +500,27 @@ namespace ChatClient
             if (bytes <= 0)
                 return;
 
-            _waveProvider.AddSamples(new byte[bytes], 0, bytes);
+            if (_audioBackend != null)
+                _audioBackend.EnqueuePlayback(new byte[bytes]);
+            else
+                _waveProvider.AddSamples(new byte[bytes], 0, bytes);
         }
 
         private void StartPlaybackIfReady()
         {
-            if (_playbackStarted || _speaker == null)
+            if (_playbackStarted)
+                return;
+
+            if (_audioBackend != null)
+            {
+                if (_audioBackend.BufferedPlaybackBytes < PrerollMs * BytesPerMillisecond)
+                    return;
+                _audioBackend.StartPlayback();
+                _playbackStarted = true;
+                return;
+            }
+
+            if (_speaker == null)
                 return;
 
             if (_waveProvider.BufferedBytes < PrerollMs * BytesPerMillisecond)

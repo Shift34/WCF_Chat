@@ -9,12 +9,16 @@
     <ApplicationVersion>1</ApplicationVersion>
     <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
     <AndroidEnableAssemblyCompression>false</AndroidEnableAssemblyCompression>
+    <RunAOTCompilation>false</RunAOTCompilation>
+    <PublishTrimmed>false</PublishTrimmed>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Avalonia.Android" Version="11.2.5" />
+    <PackageReference Include="Xamarin.AndroidX.Core" Version="1.13.1.3" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\ChatClient.Cross\ChatClient.Cross.csproj" />
+    <ProjectReference Include="..\ChatClient.Shared\ChatClient.Shared.csproj" />
   </ItemGroup>
   <ItemGroup>
     <AndroidResource Include="Resources\values\styles.xml" />

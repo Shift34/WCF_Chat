@@ -1,80 +1,165 @@
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Threading;
-using ChatCore;
-using System.Collections.ObjectModel;
+using ChatClient.Cross.Services;
+using ChatClient.Cross.Video;
+using ChatClient.Shared.ViewModels;
 
 namespace ChatClient.Cross
 {
     public partial class MainView : UserControl
     {
-        private readonly ChatSession _session = new ChatSession();
-        private readonly ObservableCollection<ChatLine> _lines = new ObservableCollection<ChatLine>();
+        private ChatApplicationService _service;
 
         public MainView()
         {
             InitializeComponent();
-            Messages.ItemsSource = _lines;
-            _session.StatusChanged += text => Dispatcher.UIThread.Post(() => StatusText.Text = text);
-            _session.LineAdded += line => Dispatcher.UIThread.Post(() => _lines.Add(line));
+            Loaded += OnLoaded;
         }
 
-        private async void Connect_Click(object sender, Avalonia.Interactivity.RoutedEventArgs e)
+        private void OnLoaded(object sender, RoutedEventArgs e)
         {
-            try
-            {
-                FindButton.IsEnabled = false;
-                await _session.ConnectAsync(HubUrl.Text?.Trim());
-                FindButton.IsEnabled = true;
-            }
-            catch (Exception ex)
-            {
-                StatusText.Text = ex.Message;
-            }
-        }
-
-        private async void Find_Click(object sender, Avalonia.Interactivity.RoutedEventArgs e)
-        {
-            if (FindButton.Content?.ToString() == "Выйти")
-            {
-                await _session.LeaveAsync();
-                FindButton.Content = "Найти";
+            if (Design.IsDesignMode)
                 return;
-            }
 
-            await _session.FindAsync();
-            FindButton.Content = "Выйти";
+            _service = App.ChatService;
+            if (_service == null)
+                return;
+
+            DataContext = _service.ViewModel;
+            _service.ScrollMessagesRequested += ScrollMessagesToEnd;
+            _service.LocalVideoFrame += frame => SetVideo(LocalTileVideo, OverlayLocal, frame);
+            _service.RemoteVideoFrame += frame => SetVideo(RemoteTileVideo, OverlayRemote, frame);
+            _service.ConnectionFailed += ShowConnectionFailed;
         }
 
-        private async void Send_Click(object sender, Avalonia.Interactivity.RoutedEventArgs e)
+        private void ShowConnectionFailed(string message, string hubUrl)
         {
-            await SendCurrent();
+            Dispatcher.UIThread.Post(async () =>
+            {
+                var dlg = new Window
+                {
+                    Title = "Нет соединения",
+                    Width = 420,
+                    Height = 200,
+                    Content = new TextBlock
+                    {
+                        Text = message + "\n\nАдрес: " + hubUrl,
+                        TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+                        Margin = new Avalonia.Thickness(16)
+                    }
+                };
+                if (TopLevel.GetTopLevel(this) is Window owner)
+                    await dlg.ShowDialog(owner);
+                else
+                    dlg.Show();
+            });
         }
 
-        private async void Input_KeyDown(object sender, KeyEventArgs e)
+        private void SetVideo(Image tile, Image overlay, byte[] jpeg)
         {
-            if (e.Key == Key.Enter)
+            Dispatcher.UIThread.Post(() =>
+            {
+                var bmp = JpegBitmapHelper.FromJpeg(jpeg);
+                tile.Source = bmp;
+                overlay.Source = bmp;
+            });
+        }
+
+        private void ScrollMessagesToEnd()
+        {
+            Dispatcher.UIThread.Post(() => MessageScroller?.ScrollToEnd());
+        }
+
+        private async void Find_Click(object sender, RoutedEventArgs e)
+        {
+            if (_service != null)
+                await _service.FindCancelOrDisconnectAsync();
+        }
+
+        private async void Send_Click(object sender, RoutedEventArgs e) => await SendCurrentAsync();
+
+        private async void MessageInput_KeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Key == Key.Enter && e.KeyModifiers != KeyModifiers.Shift)
             {
                 e.Handled = true;
-                await SendCurrent();
+                await SendCurrentAsync();
             }
         }
 
-        private async Task SendCurrent()
+        private async Task SendCurrentAsync()
         {
-            string text = Input.Text;
-            Input.Text = string.Empty;
-            if (string.IsNullOrWhiteSpace(text))
+            if (_service == null || string.IsNullOrWhiteSpace(MessageInput.Text))
                 return;
 
-            try
+            string text = MessageInput.Text;
+            MessageInput.Text = string.Empty;
+            await _service.SendMessageAsync(text);
+        }
+
+        private async void Call_Click(object sender, RoutedEventArgs e)
+        {
+            if (_service != null)
+                await _service.StartOutgoingCallAsync();
+        }
+
+        private void Mute_Click(object sender, RoutedEventArgs e) => _service?.ToggleMute();
+
+        private async void EndCall_Click(object sender, RoutedEventArgs e)
+        {
+            if (_service != null)
+                await _service.EndCallAsync();
+        }
+
+        private async void Video_Click(object sender, RoutedEventArgs e)
+        {
+            if (_service != null)
+                await _service.ToggleCameraAsync();
+        }
+
+        private async void EndVideo_Click(object sender, RoutedEventArgs e)
+        {
+            if (_service != null)
+                await _service.EndVideoAsync();
+        }
+
+        private async void AcceptIncoming_Click(object sender, RoutedEventArgs e)
+        {
+            if (_service != null)
+                await _service.AcceptIncomingCallAsync();
+        }
+
+        private async void DeclineIncoming_Click(object sender, RoutedEventArgs e)
+        {
+            if (_service != null)
+                await _service.DeclineIncomingCallAsync();
+        }
+
+        private void PeerTile_PointerReleased(object sender, PointerReleasedEventArgs e)
+        {
+            if (_service?.ViewModel.IsCallActive != true || e.InitialPressMouseButton != MouseButton.Right)
+                return;
+
+            _service.OpenPeerVolumeUi();
+            if (PeerVolumePopup != null)
             {
-                await _session.SendAsync(text);
-            }
-            catch (Exception ex)
-            {
-                _lines.Add(new ChatLine { Text = ex.Message, IsSystem = true });
+                PeerVolumePopup.PlacementTarget = (Control)sender;
+                PeerVolumePopup.IsOpen = true;
             }
         }
+
+        private void PeerVolume_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+        {
+            if (_service == null || PeerVolumePopup?.IsOpen != true)
+                return;
+
+            _service.SetPeerVolume((float)(e.NewValue / 100.0));
+        }
+
+        private void PeerMute_Click(object sender, RoutedEventArgs e) => _service?.TogglePeerMute();
     }
 }

@@ -9,8 +9,12 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Avalonia.Desktop" Version="11.2.5" />
+    <PackageReference Include="AForge.Video" Version="2.2.5" />
+    <PackageReference Include="AForge.Video.DirectShow" Version="2.2.5" />
+    <PackageReference Include="System.Drawing.Common" Version="8.0.10" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\ChatClient.Cross\ChatClient.Cross.csproj" />
+    <ProjectReference Include="..\ChatClient.Shared\ChatClient.Shared.csproj" />
   </ItemGroup>
 </Project>

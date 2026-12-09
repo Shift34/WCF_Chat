@@ -32,6 +32,7 @@
     <Resource Include="Icons\Button.png" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Remove="SimpleVideoCall.Net.cs" />
     <Compile Remove="Connected Services\**" />
     <EmbeddedResource Remove="Connected Services\**" />
     <None Remove="Connected Services\**" />

@@ -10,11 +10,19 @@ namespace ChatClient
     public sealed class ChatHubClient : IDisposable
     {
         private readonly HubConnection _connection;
-        private readonly SynchronizationContext _ui;
+        private readonly Action<Action> _post;
 
-        public ChatHubClient(string url)
+        public ChatHubClient(string url, Action<Action> postUi = null)
         {
-            _ui = SynchronizationContext.Current ?? new SynchronizationContext();
+            if (postUi != null)
+            {
+                _post = postUi;
+            }
+            else
+            {
+                var ui = SynchronizationContext.Current ?? new SynchronizationContext();
+                _post = action => ui.Post(_ => action(), null);
+            }
             _connection = new HubConnectionBuilder()
                 .WithUrl(url, options =>
                 {
@@ -31,6 +39,8 @@ namespace ChatClient
                 (host, port) => Post(() => EstablishDirectLink?.Invoke(host, port)));
             _connection.On<byte[], byte[]>("CompareHMAC",
                 (key, hmac) => Post(() => CompareHMAC?.Invoke(key, hmac)));
+            _connection.On<byte[]>("SessionAuth",
+                blob => Post(() => SessionAuth?.Invoke(blob)));
             _connection.On("LeftChat",
                 () => Post(() => LeftChat?.Invoke()));
             _connection.On<string>("MessageNotification",
@@ -57,6 +67,7 @@ namespace ChatClient
         public event Action<bool, int> GetConnectionProtocol;
         public event Action<string, int> EstablishDirectLink;
         public event Action<byte[], byte[]> CompareHMAC;
+        public event Action<byte[]> SessionAuth;
         public event Action LeftChat;
         public event Action<string> MessageNotification;
         public event Action<byte[], string, byte[]> MessageCallBack;
@@ -85,6 +96,8 @@ namespace ChatClient
             Invoke("SendHashProtocol", key, hmac, id);
 
         public Task SendHashEqualsAsync(bool state, int id) => Invoke("SendHashEquals", state, id);
+
+        public Task SendSessionAuthAsync(int id, byte[] blob) => Invoke("SendSessionAuth", id, blob);
 
         public Task SendCallRequestAsync(int userId, string callerIP, int callerPort) =>
             Invoke("SendCallRequest", userId, callerIP, callerPort);
@@ -127,7 +140,7 @@ namespace ChatClient
 
         private void Post(Action action)
         {
-            _ui.Post(_ => action(), null);
+            _post(action);
         }
 
         private Task<T> Invoke<T>(string method, params object[] args) =>

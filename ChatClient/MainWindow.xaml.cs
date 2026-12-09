@@ -27,8 +27,7 @@ namespace ChatClient
         private ChatHubClient client;
         private readonly string _hubUrl;
         private readonly MainViewModel _viewModel = new MainViewModel();
-        private ECDiffieHellman alice;
-        private byte[] aliceSharedSecret;
+        private GostVkoKey _vko;
         private byte[] aesKey;
         private byte[] hmacKey;
         private byte[] _publicKey;
@@ -54,6 +53,7 @@ namespace ChatClient
         private readonly CallTonePlayer _callTones = new CallTonePlayer();
         private string _incomingCallerIP;
         private int _incomingCallerPort;
+        private bool _incomingCallIsVideo;
         private DirectPeerLink _directPeer;
         private CancellationTokenSource _directLinkCts;
         private int _peerId = -1;
@@ -78,6 +78,18 @@ namespace ChatClient
         private int _directReconnectVersion;
         private bool _directConnectInProgress;
         private int _activeDirectListenPort;
+        private byte[] _localUkm;
+        private byte[] _localNonce;
+        private byte[] _peerEcdh;
+        private byte[] _peerSignFromServer;
+        private byte[] _peerUkm;
+        private byte[] _peerNonce;
+        private string _sasCode;
+        private bool _sasVisible;
+        private bool _sessionConfirmed;
+        private bool _sessionFailed;
+        private long _sendSeq;
+        private long _recvSeq;
 
         private enum State
         {
@@ -93,16 +105,17 @@ namespace ChatClient
             DataContext = _viewModel;
             _viewModel.Messages.CollectionChanged += Messages_CollectionChanged;
 
-            alice = ECDiffieHellman.Create(GostCurve.GetGost3410Curve());
-            _publicKey = alice.PublicKey.ToByteArray();
+            _vko = new GostVkoKey();
+            _publicKey = _vko.PublicBlob;
             _signature = new GostSignature();
             _signPublicKey = _signature.GetPublicKey();
 
-            _hubUrl = ConfigurationManager.AppSettings["ChatHubUrl"] ?? "http://179.66.184.184:8080/chat";
+            _hubUrl = ConfigurationManager.AppSettings["ChatHubUrl"] ?? "http://72.56.85.36:8080/chat";
             client = new ChatHubClient(_hubUrl);
             client.GetConnectionAndPublicKey += GetConnectionAndPublicKey;
             client.GetConnectionProtocol += GetConnectionProtocol;
             client.CompareHMAC += CompareHMAC;
+            client.SessionAuth += OnSessionAuth;
             client.LeftChat += LeftChat;
             client.MessageNotification += MessageNotification;
             client.MessageCallBack += MessageCallBack;
@@ -117,10 +130,12 @@ namespace ChatClient
             _voicePort = GetPortFromFile();
             _directPort = GetDirectPortFromFile();
             _videoPort = GetVideoPortFromFile();
+            StateChanged += (_, __) => UpdateMaximizeChromeGlyph();
         }
 
         private async void Window_Loaded(object sender, RoutedEventArgs e)
         {
+            UpdateMaximizeChromeGlyph();
             try
             {
                 await client.StartAsync();
@@ -195,6 +210,11 @@ namespace ChatClient
 
             EndVideoInternal(showMessage: false);
             TearDownDirectLink(notifyPeer: true);
+            HideSessionAuth();
+            ResetSessionMaterial();
+            _peerId = -1;
+            _directP2PActive = false;
+            state = State.NoSearch;
 
             if (!resetUi)
                 return;
@@ -211,12 +231,12 @@ namespace ChatClient
         {
             if (publickey != null && signPublicKey != null)
             {
+                _peerEcdh = publickey;
+                _peerSignFromServer = signPublicKey;
                 _signature.SetPeerKey(signPublicKey);
                 state = State.Found;
-                aliceSharedSecret = SignalProtocolExample.GenerateSharedSecret(
-                    ECDiffieHellmanCngPublicKey.FromByteArray(publickey, CngKeyBlobFormat.EccFullPublicBlob),
-                    alice);
-                TestProtocol();
+                _ = SendOwnSessionAuthAsync();
+                TryFinishSessionAgreement();
                 return;
             }
 
@@ -224,46 +244,210 @@ namespace ChatClient
             _viewModel.ShowSearching();
         }
 
-        public async void TestProtocol()
+        private async Task SendOwnSessionAuthAsync()
         {
-            byte[] nonce = new byte[32];
+            _localUkm = new byte[16];
+            _localNonce = new byte[32];
             using (var rng = RandomNumberGenerator.Create())
-                rng.GetBytes(nonce);
+            {
+                rng.GetBytes(_localUkm);
+                rng.GetBytes(_localNonce);
+            }
 
-            byte[] hmac = SignalProtocolExample.ComputeHmac(nonce, aliceSharedSecret);
-            await client.SendHashProtocolAsync(nonce, hmac, ID);
+            byte[] transcript = GostSessionHandshake.Transcript(_publicKey, _signPublicKey, _localUkm, _localNonce);
+            byte[] signature = _signature.Sign(transcript);
+            byte[] blob = GostSessionHandshake.Export(_publicKey, _signPublicKey, _localUkm, _localNonce, signature);
+            try
+            {
+                await client.SendSessionAuthAsync(ID, blob);
+            }
+            catch (Exception ex)
+            {
+                FailSession("Сервер не принял аутентификацию сеанса. Нужен обновлённый ChatServer. " + ex.Message);
+            }
+        }
+
+        public void OnSessionAuth(byte[] blob)
+        {
+            if (!GostSessionHandshake.TryImport(blob, out byte[] ecdh, out byte[] sign, out byte[] ukm, out byte[] nonce, out byte[] signature))
+            {
+                FailSession("Не удалось разобрать аутентификацию сеанса.");
+                return;
+            }
+
+            if (_peerEcdh == null || _peerSignFromServer == null
+                || !GostSessionHandshake.FixedEquals(_peerEcdh, ecdh)
+                || !GostSessionHandshake.FixedEquals(_peerSignFromServer, sign))
+            {
+                FailSession("Ключи в аутентификации сеанса не совпали с ключами, которые передал сервер.");
+                return;
+            }
+
+            byte[] transcript = GostSessionHandshake.Transcript(ecdh, sign, ukm, nonce);
+            if (!_signature.Verify(transcript, signature))
+            {
+                FailSession("Подпись аутентификации сеанса не сошлась.");
+                return;
+            }
+
+            _peerUkm = ukm;
+            _peerNonce = nonce;
+            TryFinishSessionAgreement();
+        }
+
+        private void TryFinishSessionAgreement()
+        {
+            if (_sessionFailed || _sasCode != null || _vko == null || kuznechik != null)
+                return;
+            if (_peerEcdh == null || _peerUkm == null || _localUkm == null || _localNonce == null || _peerNonce == null)
+                return;
+
+            int order = GostSessionHandshake.Compare(_publicKey, _peerEcdh);
+            if (order == 0)
+            {
+                FailSession("Открытые ключи согласования совпали — сеанс отклонён.");
+                return;
+            }
+
+            bool localIsLow = order < 0;
+            byte[] ecdhLow = localIsLow ? _publicKey : _peerEcdh;
+            byte[] ecdhHigh = localIsLow ? _peerEcdh : _publicKey;
+            byte[] signLow = localIsLow ? _signPublicKey : _peerSignFromServer;
+            byte[] signHigh = localIsLow ? _peerSignFromServer : _signPublicKey;
+            byte[] ukmLow = localIsLow ? _localUkm : _peerUkm;
+            byte[] ukmHigh = localIsLow ? _peerUkm : _localUkm;
+            byte[] nonceLow = localIsLow ? _localNonce : _peerNonce;
+            byte[] nonceHigh = localIsLow ? _peerNonce : _localNonce;
+
+            try
+            {
+                byte[] ukm = GostSessionHandshake.CombineUkm(ukmLow, ukmHigh);
+                byte[] kek = _vko.AgreeKek(_peerEcdh, ukm);
+                byte[] seed = GostSessionHandshake.Seed(ukm, ecdhLow, signLow, ecdhHigh, signHigh, nonceLow, nonceHigh);
+                GostR50113Kdf.DeriveChatKeys(kek, seed, out aesKey, out hmacKey, out _sasCode);
+                kuznechik = new Kuznechik();
+                _sendSeq = 0;
+                _recvSeq = 0;
+            }
+            catch (Exception ex)
+            {
+                FailSession("VKO/KDF: " + ex.Message);
+                return;
+            }
+
+            _ = client.SendHashEqualsAsync(true, ID);
+            ShowSessionAuth();
+        }
+
+        private void ShowSessionAuth()
+        {
+            if (_sasVisible || _sasCode == null)
+                return;
+            _sasVisible = true;
+            _viewModel.ShowConnected();
+            _viewModel.IsInputEnabled = false;
+            _myIP = GetLocalIPAddress();
+            state = State.Found;
+            SessionAuthCode.Text = _sasCode;
+            SessionAuthOverlay.Visibility = Visibility.Visible;
+        }
+
+        private void ConfirmSession_Click(object sender, RoutedEventArgs e)
+        {
+            if (_sasCode == null || _sessionConfirmed)
+                return;
+            _sessionConfirmed = true;
+            HideSessionAuth();
+            _viewModel.IsInputEnabled = true;
+            _viewModel.AddSystemMessage("Сеанс подтверждён. Код совпал, ключи Р 50.1.113—2016 приняты.");
+            if (_peerId >= 0)
+                _ = BeginDirectPeerSessionAsync();
+        }
+
+        private void RejectSession_Click(object sender, RoutedEventArgs e)
+        {
+            HideSessionAuth();
+            _sessionConfirmed = false;
+            _ = RejectSessionAsync();
+        }
+
+        private async Task RejectSessionAsync()
+        {
+            await DisconnectUserAsync();
+            _viewModel.StatusText = "Сеанс прерван: коды не совпали";
+            _viewModel.AddSystemMessage("Сеанс прерван: коды не совпали. Сервер мог подменить ключи.");
+        }
+
+        private void HideSessionAuth()
+        {
+            _sasVisible = false;
+            if (SessionAuthOverlay != null)
+                SessionAuthOverlay.Visibility = Visibility.Collapsed;
+        }
+
+        private void FailSession(string reason)
+        {
+            if (_sessionFailed)
+                return;
+            _sessionFailed = true;
+            HideSessionAuth();
+            _sessionConfirmed = false;
+            try { client.SendHashEqualsAsync(false, ID); } catch { }
+            state = State.NoSearch;
+            _ = DisconnectUserAsync(resetUi: false);
+            _viewModel.ShowProtocolFailed();
+            _viewModel.StatusText = reason;
+            _viewModel.AddSystemMessage(reason);
+        }
+
+        private void ResetSessionMaterial()
+        {
+            _localUkm = null;
+            _localNonce = null;
+            _peerEcdh = null;
+            _peerSignFromServer = null;
+            _peerUkm = null;
+            _peerNonce = null;
+            _sasCode = null;
+            _sasVisible = false;
+            _sessionConfirmed = false;
+            _sessionFailed = false;
+            _sendSeq = 0;
+            _recvSeq = 0;
+            aesKey = null;
+            hmacKey = null;
+            kuznechik = null;
         }
 
         public void GetConnectionProtocol(bool work, int peerId)
         {
             if (!work)
             {
-                state = State.NoSearch;
-                _ = DisconnectUserAsync(resetUi: false);
-                _viewModel.ShowProtocolFailed();
+                FailSession("Собеседник не подтвердил согласование ключей.");
                 return;
             }
 
             _peerId = peerId;
-            _viewModel.ShowConnected();
-            _myIP = GetLocalIPAddress();
-            state = State.Found;
+            if (_sessionConfirmed)
+            {
+                _ = BeginDirectPeerSessionAsync();
+                return;
+            }
 
-            SignalProtocolExample.DeriveKeys(aliceSharedSecret, out aesKey, out hmacKey);
-            kuznechik = new Kuznechik();
-            _ = BeginDirectPeerSessionAsync();
+            if (_sasCode != null)
+                ShowSessionAuth();
         }
 
-        public async void CompareHMAC(byte[] key, byte[] hmac)
+        public void CompareHMAC(byte[] key, byte[] hmac)
         {
-            byte[] test = SignalProtocolExample.ComputeHmac(key, aliceSharedSecret);
-            bool matches = test.SequenceEqual(hmac);
-            await client.SendHashEqualsAsync(matches, ID);
         }
 
         public void LeftChat()
         {
             EndCall();
+            HideSessionAuth();
+            _sessionConfirmed = false;
+            _sasCode = null;
             _viewModel.ShowPeerLeft();
             TextBoxMessage.Clear();
             state = State.FoundNoClient;
@@ -283,6 +467,17 @@ namespace ChatClient
         private void WindowButtonState_Click(object sender, RoutedEventArgs e)
         {
             WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+            UpdateMaximizeChromeGlyph();
+        }
+
+        private void UpdateMaximizeChromeGlyph()
+        {
+            if (MaximizeWindowButton == null)
+                return;
+
+            bool maximized = WindowState == WindowState.Maximized;
+            MaximizeWindowButton.Content = maximized ? "\uE923" : "\uE922";
+            MaximizeWindowButton.ToolTip = maximized ? "Восстановить" : "Развернуть";
         }
 
         private void CloseButton_Click(object sender, RoutedEventArgs e)
@@ -358,7 +553,7 @@ namespace ChatClient
         private async Task SendCurrentMessageAsync()
         {
             string text = TextBoxMessage.Text.Trim();
-            if (string.IsNullOrEmpty(text) || state != State.Found || kuznechik == null)
+            if (string.IsNullOrEmpty(text) || state != State.Found || kuznechik == null || !_sessionConfirmed)
                 return;
             if (_directPeer?.IsConnected != true && !CanTalkToServer)
                 return;
@@ -371,10 +566,9 @@ namespace ChatClient
             try
             {
                 byte[] messageBytes = Encoding.UTF8.GetBytes(text);
-                byte[] signature = _signature.Sign(messageBytes);
-                byte[] encrypted = kuznechik.KuzEncript(messageBytes, aesKey);
-                byte[] hmac = SignalProtocolExample.ComputeHmac(hmacKey, encrypted);
-                await SendSignedMessageRouteAsync(hmac, encrypted, signature);
+                long sequence = ++_sendSeq;
+                GostChatFrame.Protect(sequence, messageBytes, aesKey, hmacKey, kuznechik, _signature, out byte[] body, out byte[] mac, out byte[] signature);
+                await SendSignedMessageRouteAsync(mac, body, signature);
                 message.Status = MessageStatus.Delivered;
             }
             catch (Exception ex)
@@ -385,43 +579,31 @@ namespace ChatClient
 
         public void MessageCallBack(byte[] hmac, string message, byte[] bytes)
         {
-            string text = message ?? string.Empty;
-            if (bytes != null && hmac != null && kuznechik != null && hmacKey != null)
-            {
-                byte[] newHmac = SignalProtocolExample.ComputeHmac(hmacKey, bytes);
-                if (newHmac.SequenceEqual(hmac))
-                {
-                    byte[] decryptedMessage = kuznechik.KuzDecript(bytes, aesKey);
-                    text += Encoding.UTF8.GetString(decryptedMessage);
-                }
-                else
-                {
-                    text += "⚠ ПОДДЕЛЬНОЕ СООБЩЕНИЕ";
-                }
-            }
-
-            _viewModel.AddChatMessage(text, false, MessageStatus.Delivered);
+            _viewModel.AddSystemMessage("Сообщение без подписи и номера отклонено.");
             ScrollToLast();
         }
 
         public void MessageCallBackSigned(byte[] hmac, string message, byte[] bytes, byte[] signature)
         {
-            if (hmac == null || bytes == null ||
-                !SignalProtocolExample.ComputeHmac(hmacKey, bytes).SequenceEqual(hmac))
+            if (!_sessionConfirmed || kuznechik == null || hmacKey == null || aesKey == null)
+                return;
+
+            if (!GostChatFrame.TryOpen(bytes, hmac, signature, aesKey, hmacKey, kuznechik, _signature, out long sequence, out byte[] plain, out string error))
             {
-                _viewModel.AddChatMessage("⚠ ПОДДЕЛЬНОЕ СООБЩЕНИЕ", false, MessageStatus.Delivered);
+                _viewModel.AddChatMessage("⚠ отклонено: " + (error ?? "целостность"), false, MessageStatus.Delivered);
                 ScrollToLast();
                 return;
             }
 
-            byte[] decrypted = kuznechik.KuzDecript(bytes, aesKey);
-            bool signatureValid = _signature.Verify(decrypted, signature);
-            string messageText = Encoding.UTF8.GetString(decrypted);
+            if (sequence <= _recvSeq)
+            {
+                _viewModel.AddSystemMessage("Повтор сообщения №" + sequence + " отклонён.");
+                ScrollToLast();
+                return;
+            }
 
-            if (!signatureValid)
-                messageText = "⚠ ПОДДЕЛЬНОЕ: " + messageText;
-
-            _viewModel.AddChatMessage(messageText, false, MessageStatus.Delivered);
+            _recvSeq = sequence;
+            _viewModel.AddChatMessage(Encoding.UTF8.GetString(plain), false, MessageStatus.Delivered);
             ScrollToLast();
         }
 
@@ -521,6 +703,12 @@ namespace ChatClient
 
         private async void CallButton_Click(object sender, RoutedEventArgs e)
         {
+            if (!_sessionConfirmed)
+            {
+                _viewModel.AddSystemMessage("Сначала подтвердите код сеанса.");
+                return;
+            }
+
             try
             {
                 await GenerateVoiceKeysAsync();
@@ -622,9 +810,9 @@ namespace ChatClient
                 return;
             }
 
-            if (state != State.Found || kuznechik == null)
+            if (state != State.Found || kuznechik == null || !_sessionConfirmed)
             {
-                _viewModel.AddSystemMessage("Сначала найдите собеседника.");
+                _viewModel.AddSystemMessage("Сначала подтвердите код сеанса.");
                 return;
             }
 
@@ -676,12 +864,66 @@ namespace ChatClient
         {
             _incomingCallerIP = callerIP;
             _incomingCallerPort = callerPort;
-            _viewModel.IsIncomingCallVisible = true;
+            _incomingCallIsVideo = false;
+            ShowIncomingCallUi();
             _callTones.PlayIncoming();
+        }
+
+        private void ShowIncomingCallUi()
+        {
+            if (IncomingCallSubtitleText != null)
+                IncomingCallSubtitleText.Text = _incomingCallIsVideo
+                    ? "Входящий видеозвонок…"
+                    : "Входящий голосовой звонок…";
+
+            RefreshIncomingCallAcceptButton();
+            _viewModel.IsIncomingCallVisible = true;
+        }
+
+        private void RefreshIncomingCallAcceptButton()
+        {
+            if (IncomingCallAcceptButton == null)
+                return;
+
+            if (!_incomingCallIsVideo)
+            {
+                IncomingCallAcceptButton.IsEnabled = true;
+                IncomingCallAcceptButton.ToolTip = "Принять";
+                return;
+            }
+
+            bool ready = _videoSessionKey != null
+                         && _videoIV != null
+                         && _videoMacKey != null
+                         && !string.IsNullOrEmpty(_pendingVideoHost)
+                         && _pendingVideoPort > 0;
+            IncomingCallAcceptButton.IsEnabled = ready;
+            IncomingCallAcceptButton.ToolTip = ready
+                ? "Принять видеозвонок"
+                : "Ожидание ключей шифрования…";
+        }
+
+        private void DismissIncomingCallUi()
+        {
+            _viewModel.IsIncomingCallVisible = false;
+            _incomingCallIsVideo = false;
+            if (IncomingCallAcceptButton != null)
+                IncomingCallAcceptButton.IsEnabled = true;
         }
 
         private async void AcceptIncomingCall_Click(object sender, RoutedEventArgs e)
         {
+            if (_incomingCallIsVideo)
+            {
+                if (IncomingCallAcceptButton != null && !IncomingCallAcceptButton.IsEnabled)
+                    return;
+
+                DismissIncomingCallUi();
+                _callTones.Stop();
+                await AcceptVideoInviteAsync();
+                return;
+            }
+
             _viewModel.IsIncomingCallVisible = false;
             _callTones.Stop();
             _viewModel.ShowActiveCall();
@@ -709,6 +951,16 @@ namespace ChatClient
 
         private async void DeclineIncomingCall_Click(object sender, RoutedEventArgs e)
         {
+            if (_incomingCallIsVideo)
+            {
+                DismissIncomingCallUi();
+                _callTones.Stop();
+                _pendingVideoHost = null;
+                _pendingVideoPort = 0;
+                SendVideoAcceptRoute(false, string.Empty, 0);
+                return;
+            }
+
             _viewModel.IsIncomingCallVisible = false;
             _callTones.Stop();
             try
@@ -755,7 +1007,7 @@ namespace ChatClient
             _isInCall = false;
             _isMuted = false;
             _isPeerMuted = false;
-            _viewModel.IsIncomingCallVisible = false;
+            DismissIncomingCallUi();
             _viewModel.ShowIdleCall();
 
             ApplyMuteButtonVisuals();
@@ -784,18 +1036,14 @@ namespace ChatClient
             byte[] payload = new byte[48];
             Array.Copy(sessionKey, 0, payload, 0, 32);
             Array.Copy(iv, 0, payload, 32, 16);
-            return kuznechik.KuzEncript(payload, aesKey);
+            return SealSecret(payload);
         }
 
         private bool TryUnprotectVoiceKeys(byte[] blob, out byte[] sessionKey, out byte[] iv)
         {
             sessionKey = null;
             iv = null;
-            if (kuznechik == null || aesKey == null || blob == null || blob.Length < 56)
-                return false;
-
-            byte[] plain = kuznechik.KuzDecript(blob, aesKey);
-            if (plain == null || plain.Length != 48)
+            if (!OpenSecret(blob, 48, out byte[] plain))
                 return false;
 
             sessionKey = new byte[32];
@@ -807,6 +1055,9 @@ namespace ChatClient
 
         private async Task BeginDirectPeerSessionAsync()
         {
+            if (!_sessionConfirmed)
+                return;
+
             TearDownDirectLink(notifyPeer: false);
             _directP2PActive = false;
             _directPeer = new DirectPeerLink();
@@ -1035,7 +1286,7 @@ namespace ChatClient
         {
             int version = Interlocked.Increment(ref _directReconnectVersion);
             await Task.Delay(1000).ConfigureAwait(false);
-            if (version != _directReconnectVersion || state != State.Found || _isClosing || _directP2PActive)
+            if (version != _directReconnectVersion || state != State.Found || !_sessionConfirmed || _isClosing || _directP2PActive)
                 return;
 
             await Dispatcher.InvokeAsync(async () =>
@@ -1223,22 +1474,23 @@ namespace ChatClient
             _videoMacKey = macKey;
             ApplyVideoSessionKeys();
 
-            if (!string.IsNullOrEmpty(_pendingVideoHost) && _pendingVideoPort > 0 && !_isVideoActive)
-                _ = AcceptVideoInviteAsync();
+            if (_incomingCallIsVideo && _viewModel.IsIncomingCallVisible)
+                RefreshIncomingCallAcceptButton();
         }
 
         private void OnDirectVideoInvite(string host, int port)
         {
+            if (_isVideoActive)
+                return;
+
             _pendingVideoHost = host;
             _pendingVideoPort = port;
+            _incomingCallIsVideo = true;
+            ShowIncomingCallUi();
+            _callTones.PlayIncoming();
 
             if (_videoSessionKey == null)
-            {
                 NotifyTransportStatus("Видео: ожидание ключей ГОСТ…");
-                return;
-            }
-
-            _ = AcceptVideoInviteAsync();
         }
 
         private async Task AcceptVideoInviteAsync()
@@ -1371,6 +1623,14 @@ namespace ChatClient
 
         private void EndVideoInternal(bool showMessage)
         {
+            if (_incomingCallIsVideo)
+            {
+                _callTones.Stop();
+                DismissIncomingCallUi();
+                _pendingVideoHost = null;
+                _pendingVideoPort = 0;
+            }
+
             _videoCall?.Stop();
             _videoCall?.Dispose();
             _videoCall = null;
@@ -1401,7 +1661,7 @@ namespace ChatClient
             Array.Copy(sessionKey, 0, payload, 0, 32);
             Array.Copy(iv, 0, payload, 32, 16);
             Array.Copy(macKey, 0, payload, 48, 32);
-            return kuznechik.KuzEncript(payload, aesKey);
+            return SealSecret(payload);
         }
 
         private bool TryUnprotectVideoSession(byte[] blob, out byte[] sessionKey, out byte[] iv, out byte[] macKey)
@@ -1409,11 +1669,7 @@ namespace ChatClient
             sessionKey = null;
             iv = null;
             macKey = null;
-            if (blob == null || kuznechik == null || aesKey == null)
-                return false;
-
-            byte[] plain = kuznechik.KuzDecript(blob, aesKey);
-            if (plain == null || plain.Length != 80)
+            if (!OpenSecret(blob, 80, out byte[] plain))
                 return false;
 
             sessionKey = new byte[32];
@@ -1423,6 +1679,47 @@ namespace ChatClient
             Array.Copy(plain, 32, iv, 0, 16);
             Array.Copy(plain, 48, macKey, 0, 32);
             return true;
+        }
+
+        private byte[] SealSecret(byte[] plain)
+        {
+            if (kuznechik == null || aesKey == null || hmacKey == null)
+                throw new InvalidOperationException("Сеансовый ключ чата ещё не выведен.");
+
+            byte[] encrypted = kuznechik.KuzEncript(plain, aesKey);
+            byte[] mac = SignalProtocolExample.ComputeHmac(hmacKey, encrypted);
+            var blob = new byte[encrypted.Length + mac.Length];
+            Buffer.BlockCopy(encrypted, 0, blob, 0, encrypted.Length);
+            Buffer.BlockCopy(mac, 0, blob, encrypted.Length, mac.Length);
+            return blob;
+        }
+
+        private bool OpenSecret(byte[] blob, int plainLength, out byte[] plain)
+        {
+            plain = null;
+            if (blob == null || kuznechik == null || aesKey == null || hmacKey == null || blob.Length < 40)
+                return false;
+
+            int encLength = blob.Length - 32;
+            var encrypted = new byte[encLength];
+            var mac = new byte[32];
+            Buffer.BlockCopy(blob, 0, encrypted, 0, encLength);
+            Buffer.BlockCopy(blob, encLength, mac, 0, 32);
+            byte[] expected = SignalProtocolExample.ComputeHmac(hmacKey, encrypted);
+            if (!GostSessionHandshake.FixedEquals(expected, mac))
+                return false;
+
+            try
+            {
+                plain = kuznechik.KuzDecript(encrypted, aesKey);
+            }
+            catch
+            {
+                plain = null;
+                return false;
+            }
+
+            return plain != null && plain.Length == plainLength;
         }
 
         private void SendVideoKeysRoute(byte[] protectedBlob)
@@ -1555,6 +1852,7 @@ namespace ChatClient
         private SimpleVoiceCall CreateVoiceCall(bool microphoneEnabled)
         {
             var call = new SimpleVoiceCall(_directP2PActive ? null : client, ID);
+            call.AuthenticateHeaders = true;
             call.SetMicrophoneEnabled(microphoneEnabled);
             call.SetEncryptionEnabled(true);
             call.OnStatusChanged += msg => Dispatcher.BeginInvoke(new Action(() => NotifyTransportStatus(msg)));

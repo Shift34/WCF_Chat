@@ -7,7 +7,7 @@ using System.Threading.Tasks;
 
 namespace ChatClient
 {
-    internal enum DirectLinkMessageType : byte
+    public enum DirectLinkMessageType : byte
     {
         SignedMessage = 1,
         CallRequest = 2,
@@ -20,7 +20,7 @@ namespace ChatClient
         VideoKeys = 9
     }
 
-    internal sealed class DirectPeerLink : IDisposable
+    public sealed class DirectPeerLink : IDisposable
     {
         private readonly object _sendLock = new object();
         private TcpListener _listener;

@@ -51,6 +51,11 @@ namespace ChatServer
             return _sessions.SendHashEquals(id, state);
         }
 
+        public Task SendSessionAuth(int id, byte[] blob)
+        {
+            return _sessions.SendSessionAuth(id, blob);
+        }
+
         public Task SendCallRequest(int userId, string callerIP, int callerPort)
         {
             return _sessions.SendCallRequest(userId, callerIP, callerPort);

@@ -12,6 +12,6 @@
     <PackageReference Include="Avalonia.Fonts.Inter" Version="11.2.5" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\ChatCore\ChatCore.csproj" />
+    <ProjectReference Include="..\ChatClient.Shared\ChatClient.Shared.csproj" />
   </ItemGroup>
 </Project>

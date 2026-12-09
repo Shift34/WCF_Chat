@@ -3,8 +3,29 @@
         xmlns:local="using:ChatClient.Cross"
         x:Class="ChatClient.Cross.MainWindow"
         Title="Анонимный чат"
-        Width="920" Height="680"
-        MinWidth="640" MinHeight="480"
-        Background="#1E1F22">
-  <local:MainView />
+        Width="980" Height="700"
+        MinWidth="760" MinHeight="560"
+        Background="#12141A"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaChromeHints="NoChrome"
+        SystemDecorations="BorderOnly">
+  <Grid RowDefinitions="40,*">
+    <Border Grid.Row="0" Background="#161920" BorderBrush="#242833" BorderThickness="0,0,0,1"
+            PointerPressed="TitleBar_PointerPressed">
+      <Grid ColumnDefinitions="*,Auto">
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0" Spacing="10">
+          <Border Width="22" Height="22" CornerRadius="7" Background="#7C6BF2">
+            <TextBlock Text="💬" FontSize="11" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <TextBlock Text="Анонимный чат" Foreground="#F4F6FB" FontWeight="SemiBold" VerticalAlignment="Center"/>
+        </StackPanel>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2" Margin="0,0,6,0">
+          <Button Content="—" Click="Minimize_Click" Width="40" Background="Transparent" Foreground="#C5CAD4"/>
+          <Button x:Name="MaximizeButton" Content="□" Click="Maximize_Click" Width="40" Background="Transparent" Foreground="#C5CAD4"/>
+          <Button Content="✕" Click="Close_Click" Width="40" Background="Transparent" Foreground="#C5CAD4"/>
+        </StackPanel>
+      </Grid>
+    </Border>
+    <local:MainView Grid.Row="1"/>
+  </Grid>
 </Window>

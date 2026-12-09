@@ -4,7 +4,7 @@ using System.Security.Cryptography;
 
 namespace ChatClient.ProtocolSignal
 {
-    internal static class GostCurve
+    public static class GostCurve
     { 
         public static ECCurve GetGost3410Curve()
         {
