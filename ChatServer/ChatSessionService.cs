@@ -192,6 +192,22 @@ namespace ChatServer
             await Send(peer, "CompareHMAC", key, hmac);
         }
 
+        public async Task SendSessionAuth(int id, byte[] blob)
+        {
+            ServerUser? peer;
+            lock (_lock)
+            {
+                if (!_usersFound.TryGetValue(id, out var user) || user.ID1 == -1)
+                    return;
+                _usersFound.TryGetValue(user.ID1, out peer);
+            }
+
+            if (peer == null || blob == null || blob.Length == 0 || blob.Length > 4096)
+                return;
+
+            await Send(peer, "SessionAuth", blob);
+        }
+
         public async Task SendHashEquals(int id, bool state)
         {
             ServerUser? user;

@@ -21,8 +21,8 @@ namespace ChatClient
         private const int HeaderSize = 22;
         private const int MaxPayload = 1100;
         private const int MaxRelayJpeg = 180 * 1024;
-        private const int CaptureWidth = 640;
-        private const int CaptureHeight = 480;
+        private const int MaxWidth = 640;
+        private const int MaxHeight = 480;
         private const int TargetFpsMs = 33;
         private const long JpegQuality = 80L;
 
@@ -34,8 +34,11 @@ namespace ChatClient
         private readonly object _cryptoLock = new object();
         private readonly object _sendLock = new object();
         private long _frameSequence;
+        private long _lastCompletedSequence;
         private bool _active;
         private DateTime _lastCaptureUtc;
+        private int _localPreviewQueued;
+        private int _remotePreviewQueued;
         private readonly Dictionary<long, FrameAssembly> _assemblies = new Dictionary<long, FrameAssembly>();
         private readonly Dispatcher _ui;
 
@@ -110,7 +113,9 @@ namespace ChatClient
             {
                 _camera.NewFrame += OnNewFrame;
                 _camera.Start();
-                StatusChanged?.Invoke("Видео: камера включена (ГОСТ Kuznechik + Streebog)");
+                var size = _camera.VideoResolution != null ? _camera.VideoResolution.FrameSize : Size.Empty;
+                string mode = size.Width > 0 ? size.Width + "×" + size.Height : "авто";
+                StatusChanged?.Invoke("Видео: камера " + mode + ", до 640×480, 12 кадр/с");
             }
             else
             {
@@ -152,13 +157,39 @@ namespace ChatClient
                 return;
 
             _camera = new VideoCaptureDevice(devices[0].MonikerString);
-            if (_camera.VideoCapabilities != null && _camera.VideoCapabilities.Length > 0)
-                _camera.VideoResolution = _camera.VideoCapabilities[0];
+            VideoCapabilities mode = ChooseMode(_camera.VideoCapabilities);
+            if (mode != null)
+                _camera.VideoResolution = mode;
+        }
+
+        private static VideoCapabilities ChooseMode(VideoCapabilities[] modes)
+        {
+            if (modes == null || modes.Length == 0)
+                return null;
+
+            VideoCapabilities best = null;
+            int bestScore = int.MaxValue;
+            foreach (VideoCapabilities mode in modes)
+            {
+                if (mode == null || mode.FrameSize.Width < 160 || mode.FrameSize.Height < 120)
+                    continue;
+
+                int score = Math.Abs(mode.FrameSize.Width - MaxWidth) + Math.Abs(mode.FrameSize.Height - MaxHeight);
+                if (mode.AverageFrameRate < 12 || mode.AverageFrameRate > 30)
+                    score += 400;
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    best = mode;
+                }
+            }
+
+            return best ?? modes[0];
         }
 
         private void OnNewFrame(object sender, NewFrameEventArgs eventArgs)
         {
-            if (!_active || (_relaySend == null && (_remoteEndPoint == null || _udpClient == null)))
+            if (!_active || eventArgs.Frame == null)
                 return;
 
             if ((DateTime.UtcNow - _lastCaptureUtc).TotalMilliseconds < TargetFpsMs)
@@ -169,16 +200,17 @@ namespace ChatClient
             try
             {
                 using (Bitmap frame = (Bitmap)eventArgs.Frame.Clone())
-                using (Bitmap scaled = new Bitmap(CaptureWidth, CaptureHeight))
-                using (Graphics graphics = Graphics.FromImage(scaled))
-                using (MemoryStream jpegStream = new MemoryStream())
+                using (Bitmap scaled = Fit(frame, MaxWidth, MaxHeight))
                 {
-                    graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    graphics.DrawImage(frame, 0, 0, CaptureWidth, CaptureHeight);
-                    SaveJpeg(scaled, jpegStream);
-                    byte[] jpeg = jpegStream.ToArray();
-                    PostLocalPreview(jpeg);
-                    SendFrame(jpeg);
+                    byte[] jpeg = EncodeJpeg(scaled, JpegQuality);
+                    using (Bitmap mirrored = (Bitmap)scaled.Clone())
+                    {
+                        mirrored.RotateFlip(RotateFlipType.RotateNoneFlipX);
+                        PostLocalPreview(EncodeJpeg(mirrored, JpegQuality));
+                    }
+
+                    if (_relaySend != null || (_remoteEndPoint != null && _udpClient != null))
+                        SendFrame(jpeg);
                 }
             }
             catch (Exception ex)
@@ -291,6 +323,8 @@ namespace ChatClient
             int fragmentCount = BitConverter.ToUInt16(packet, 12);
             if (fragmentCount <= 0 || fragmentIndex >= fragmentCount)
                 return;
+            if (sequence <= _lastCompletedSequence)
+                return;
 
             int payloadLength = packet.Length - HeaderSize;
             if (payloadLength <= 0)
@@ -323,7 +357,8 @@ namespace ChatClient
 
                 frame = assembly.Build();
                 _assemblies.Remove(sequence);
-                TrimAssemblies();
+                _lastCompletedSequence = sequence;
+                DropStaleAssemblies(sequence);
             }
 
             lock (_cryptoLock)
@@ -335,40 +370,133 @@ namespace ChatClient
             PostRemotePreview(frame);
         }
 
-        private void TrimAssemblies()
+        private void DropStaleAssemblies(long completed)
         {
-            if (_assemblies.Count <= 8)
-                return;
-
-            var remove = new List<long>();
+            var stale = new List<long>();
             foreach (long key in _assemblies.Keys)
             {
-                if (remove.Count >= _assemblies.Count - 8)
-                    remove.Add(key);
+                if (key < completed)
+                    stale.Add(key);
             }
 
-            foreach (long key in remove)
+            foreach (long key in stale)
                 _assemblies.Remove(key);
+
+            while (_assemblies.Count > 2)
+            {
+                long oldest = long.MaxValue;
+                foreach (long key in _assemblies.Keys)
+                {
+                    if (key < oldest)
+                        oldest = key;
+                }
+
+                if (oldest == long.MaxValue)
+                    break;
+                _assemblies.Remove(oldest);
+            }
         }
 
         private void PostLocalPreview(byte[] jpeg)
         {
+            if (Interlocked.CompareExchange(ref _localPreviewQueued, 1, 0) != 0)
+                return;
+
             _ui.BeginInvoke(new Action(() =>
             {
-                BitmapSource src = LoadJpeg(jpeg);
-                if (src != null)
-                    LocalFrameCaptured?.Invoke(src);
+                try
+                {
+                    BitmapSource src = LoadJpeg(jpeg);
+                    if (src != null)
+                        LocalFrameCaptured?.Invoke(src);
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _localPreviewQueued, 0);
+                }
             }));
         }
 
         private void PostRemotePreview(byte[] jpeg)
         {
+            if (Interlocked.CompareExchange(ref _remotePreviewQueued, 1, 0) != 0)
+                return;
+
             _ui.BeginInvoke(new Action(() =>
             {
-                BitmapSource src = LoadJpeg(jpeg);
-                if (src != null)
-                    RemoteFrameReceived?.Invoke(src);
+                try
+                {
+                    BitmapSource src = LoadJpeg(jpeg);
+                    if (src != null)
+                        RemoteFrameReceived?.Invoke(src);
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _remotePreviewQueued, 0);
+                }
             }));
+        }
+
+        private static Bitmap Fit(Bitmap source, int maxWidth, int maxHeight)
+        {
+            double scale = Math.Min((double)maxWidth / source.Width, (double)maxHeight / source.Height);
+            if (scale > 1)
+                scale = 1;
+            int width = Math.Max(2, (int)Math.Round(source.Width * scale));
+            int height = Math.Max(2, (int)Math.Round(source.Height * scale));
+            if (width == source.Width && height == source.Height && source.PixelFormat == PixelFormat.Format24bppRgb)
+                return (Bitmap)source.Clone();
+
+            var dest = new Bitmap(width, height, PixelFormat.Format24bppRgb);
+            using (Graphics graphics = Graphics.FromImage(dest))
+            {
+                graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                graphics.DrawImage(source, 0, 0, width, height);
+            }
+
+            return dest;
+        }
+
+        private static byte[] EncodeJpeg(Bitmap bitmap, long quality)
+        {
+            ImageCodecInfo codec = null;
+            foreach (ImageCodecInfo candidate in ImageCodecInfo.GetImageEncoders())
+            {
+                if (candidate.FormatID == ImageFormat.Jpeg.Guid)
+                {
+                    codec = candidate;
+                    break;
+                }
+            }
+
+            using (var stream = new MemoryStream())
+            {
+                if (codec == null)
+                {
+                    bitmap.Save(stream, ImageFormat.Jpeg);
+                    return stream.ToArray();
+                }
+
+                using (var parameters = new EncoderParameters(1))
+                {
+                    parameters.Param[0] = new EncoderParameter(Encoder.Quality, quality);
+                    bitmap.Save(stream, codec, parameters);
+                }
+
+                return stream.ToArray();
+            }
+        }
+
+        private static byte[] VideoAad(long sequence, int fragmentIndex, int fragmentCount)
+        {
+            var aad = new byte[14];
+            aad[0] = Magic;
+            aad[1] = 0x01;
+            Array.Copy(BitConverter.GetBytes(sequence), 0, aad, 2, 8);
+            Array.Copy(BitConverter.GetBytes((ushort)fragmentIndex), 0, aad, 10, 2);
+            Array.Copy(BitConverter.GetBytes((ushort)fragmentCount), 0, aad, 12, 2);
+            return aad;
         }
 
         private static BitmapSource LoadJpeg(byte[] jpeg)

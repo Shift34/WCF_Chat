@@ -27,24 +27,31 @@
         <local:InverseBooleanToVisibilityConverter x:Key="InverseBooleanToVisibilityConverter"/>
 
         <Style x:Key="ChromeButtonStyle" TargetType="Button">
-            <Setter Property="Width" Value="46"/>
+            <Setter Property="Width" Value="48"/>
             <Setter Property="Height" Value="40"/>
             <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="Foreground" Value="#9AA3B5"/>
+            <Setter Property="Foreground" Value="#C5CAD4"/>
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
-            <Setter Property="FontSize" Value="10"/>
+            <Setter Property="FontSize" Value="11"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="ChromeBg" Background="{TemplateBinding Background}">
+                        <Border x:Name="ChromeBg"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="6"
+                                Margin="2,4,2,4">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="ChromeBg" Property="Background" Value="#242833"/>
-                                <Setter Property="Foreground" Value="#F4F6FB"/>
+                                <Setter TargetName="ChromeBg" Property="Background" Value="#2E3340"/>
+                                <Setter Property="Foreground" Value="#FFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="ChromeBg" Property="Background" Value="#3A4152"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -56,13 +63,19 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="ChromeBg" Background="Transparent">
+                        <Border x:Name="ChromeBg"
+                                Background="Transparent"
+                                CornerRadius="6"
+                                Margin="4,4,6,4">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="ChromeBg" Property="Background" Value="#E04B55"/>
+                                <Setter TargetName="ChromeBg" Property="Background" Value="#E81123"/>
                                 <Setter Property="Foreground" Value="White"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="ChromeBg" Property="Background" Value="#C50F1F"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -353,6 +366,8 @@
             <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
             <Setter Property="MinHeight" Value="48"/>
             <Setter Property="MaxHeight" Value="140"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="SelectionBrush" Value="#667C6BF2"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="TextBox">
@@ -389,9 +404,6 @@
                             <Trigger Property="Text" Value="">
                                 <Setter TargetName="placeholderText" Property="Visibility" Value="Visible"/>
                             </Trigger>
-                            <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="border" Property="BorderBrush" Value="#7C6BF2"/>
-                            </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter TargetName="border" Property="Opacity" Value="0.45"/>
                                 <Setter TargetName="placeholderText" Property="Text" Value="Собеседник ещё не подключён"/>
@@ -403,7 +415,7 @@
         </Style>
 
         <Style x:Key="ModernSliderStyle" TargetType="Slider">
-            <Setter Property="Height" Value="30"/>
+            <Setter Property="Height" Value="36"/>
             <Setter Property="Width" Value="180"/>
             <Setter Property="Minimum" Value="0"/>
             <Setter Property="Maximum" Value="100"/>
@@ -411,10 +423,11 @@
             <Setter Property="IsDirectionReversed" Value="False"/>
             <Setter Property="Foreground" Value="#7C6BF2"/>
             <Setter Property="Background" Value="#2C3342"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Slider">
-                        <Grid Height="30">
+                        <Grid Height="36">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="*"/>
@@ -423,23 +436,31 @@
 
                             <TextBlock x:Name="VolumeIcon"
                                        Grid.Column="0"
-                                       Text="🔊"
-                                       FontSize="12"
-                                       Foreground="#C9C2FF"
+                                       Text="&#xE767;"
+                                       FontFamily="Segoe MDL2 Assets"
+                                       FontSize="14"
+                                       Foreground="#A89FF5"
                                        VerticalAlignment="Center"
-                                       Margin="0,0,8,0"/>
+                                       Margin="0,0,10,0"/>
 
-                            <Grid Grid.Column="1" Height="16" VerticalAlignment="Center">
-                                <Border Height="4"
-                                        Background="#2C3342"
-                                        CornerRadius="2"
+                            <Grid Grid.Column="1" Height="24" VerticalAlignment="Center">
+                                <Border Height="6"
+                                        Background="#252A36"
+                                        CornerRadius="3"
                                         VerticalAlignment="Center"/>
                                 <Track x:Name="PART_Track" Orientation="Horizontal">
                                     <Track.DecreaseRepeatButton>
                                         <RepeatButton Command="Slider.DecreaseLarge">
                                             <RepeatButton.Template>
                                                 <ControlTemplate TargetType="RepeatButton">
-                                                    <Border Background="#7C6BF2" Height="4" CornerRadius="2" VerticalAlignment="Center"/>
+                                                    <Border Height="6" CornerRadius="3" VerticalAlignment="Center">
+                                                        <Border.Background>
+                                                            <LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5">
+                                                                <GradientStop Color="#5B4AE8" Offset="0"/>
+                                                                <GradientStop Color="#8F80F5" Offset="1"/>
+                                                            </LinearGradientBrush>
+                                                        </Border.Background>
+                                                    </Border>
                                                 </ControlTemplate>
                                             </RepeatButton.Template>
                                         </RepeatButton>
@@ -448,19 +469,35 @@
                                         <RepeatButton Command="Slider.IncreaseLarge">
                                             <RepeatButton.Template>
                                                 <ControlTemplate TargetType="RepeatButton">
-                                                    <Border Background="Transparent" Height="4"/>
+                                                    <Border Background="Transparent" Height="6"/>
                                                 </ControlTemplate>
                                             </RepeatButton.Template>
                                         </RepeatButton>
                                     </Track.IncreaseRepeatButton>
                                     <Track.Thumb>
-                                        <Thumb Width="14" Height="14" Cursor="Hand">
+                                        <Thumb Width="18" Height="18" Cursor="Hand" Focusable="False">
                                             <Thumb.Template>
                                                 <ControlTemplate TargetType="Thumb">
-                                                    <Border Background="#F4F6FB"
-                                                            BorderBrush="#7C6BF2"
+                                                    <Border x:Name="ThumbSurface"
+                                                            Background="#FFFFFF"
+                                                            BorderBrush="#8F80F5"
                                                             BorderThickness="2"
-                                                            CornerRadius="7"/>
+                                                            CornerRadius="9">
+                                                        <Border.Effect>
+                                                            <DropShadowEffect BlurRadius="8"
+                                                                              ShadowDepth="1"
+                                                                              Opacity="0.35"
+                                                                              Color="#7C6BF2"/>
+                                                        </Border.Effect>
+                                                    </Border>
+                                                    <ControlTemplate.Triggers>
+                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                            <Setter TargetName="ThumbSurface" Property="BorderBrush" Value="#B8AEFF"/>
+                                                        </Trigger>
+                                                        <Trigger Property="IsDragging" Value="True">
+                                                            <Setter TargetName="ThumbSurface" Property="Background" Value="#ECE9FF"/>
+                                                        </Trigger>
+                                                    </ControlTemplate.Triggers>
                                                 </ControlTemplate>
                                             </Thumb.Template>
                                         </Thumb>
@@ -469,15 +506,16 @@
                             </Grid>
 
                             <TextBlock Grid.Column="2"
-                                       FontSize="11"
-                                       Foreground="#9AA3B5"
+                                       FontSize="12"
+                                       FontWeight="SemiBold"
+                                       Foreground="#B8C0D0"
                                        VerticalAlignment="Center"
-                                       Margin="8,0,0,0"
+                                       Margin="10,0,0,0"
                                        Text="{Binding Value, RelativeSource={RelativeSource TemplatedParent}, StringFormat={}{0:0}%}"/>
                         </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="Value" Value="0">
-                                <Setter TargetName="VolumeIcon" Property="Text" Value="🔇"/>
+                                <Setter TargetName="VolumeIcon" Property="Text" Value="&#xE74F;"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -523,12 +561,13 @@
                                 Content="&#xE921;"
                                 Click="ButtonMinizime_Click"
                                 ToolTip="Свернуть"/>
-                        <Button Style="{StaticResource ChromeButtonStyle}"
+                        <Button x:Name="MaximizeWindowButton"
+                                Style="{StaticResource ChromeButtonStyle}"
                                 Content="&#xE922;"
                                 Click="WindowButtonState_Click"
                                 ToolTip="Развернуть"/>
                         <Button Style="{StaticResource CloseChromeButtonStyle}"
-                                Content="&#xE8BB;"
+                                Content="&#xE711;"
                                 Click="CloseButton_Click"
                                 ToolTip="Закрыть"/>
                     </StackPanel>
@@ -1078,7 +1117,8 @@
                                FontSize="24"
                                FontWeight="SemiBold"
                                HorizontalAlignment="Center"/>
-                    <TextBlock Text="Входящий голосовой звонок…"
+                    <TextBlock x:Name="IncomingCallSubtitleText"
+                               Text="Входящий голосовой звонок…"
                                Foreground="#949BA4"
                                FontSize="14"
                                HorizontalAlignment="Center"
@@ -1102,7 +1142,8 @@
                                        Margin="0,10,0,0"/>
                         </StackPanel>
                         <StackPanel Margin="20,0" HorizontalAlignment="Center">
-                            <Button Content="&#xE717;"
+                            <Button x:Name="IncomingCallAcceptButton"
+                                    Content="&#xE717;"
                                     Width="56" Height="56"
                                     FontFamily="Segoe MDL2 Assets"
                                     FontSize="18"

@@ -19,8 +19,8 @@ namespace ChatClient.Cross
         private readonly object _cryptoLock = new object();
         private UdpClient _udp;
         private IPEndPoint _remote;
-        private VoicePacketCrypto _sendCrypto;
-        private VoicePacketCrypto _receiveCrypto;
+        private ChatCore.VoicePacketCrypto _sendCrypto;
+        private ChatCore.VoicePacketCrypto _receiveCrypto;
         private byte[] _macKey;
         private bool _active;
         private bool _playbackStarted;
@@ -68,8 +68,8 @@ namespace ChatClient.Cross
             {
                 _sendCrypto?.Dispose();
                 _receiveCrypto?.Dispose();
-                _sendCrypto = new VoicePacketCrypto(key, iv);
-                _receiveCrypto = new VoicePacketCrypto(key, iv);
+                _sendCrypto = new ChatCore.VoicePacketCrypto(key, iv);
+                _receiveCrypto = new ChatCore.VoicePacketCrypto(key, iv);
                 _macKey = MediaAuthenticator.VoiceMacKey(key, iv);
             }
         }

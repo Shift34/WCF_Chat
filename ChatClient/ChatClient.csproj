@@ -35,6 +35,7 @@
     <Resource Include="Icons\Button.png" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Remove="SimpleVideoCall.Net.cs" />
     <Compile Remove="Protocol Signal\EDS.cs" />
     <Compile Remove="Connected Services\**" />
     <EmbeddedResource Remove="Connected Services\**" />

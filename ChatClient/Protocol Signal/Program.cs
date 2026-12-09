@@ -4,7 +4,7 @@ using System.Security.Cryptography;
 
 namespace ChatClient.ProtocolSignal
 {
-    class SignalProtocolExample
+    public class SignalProtocolExample
     {
         // Генерация общего секрета с использованием ECDH
         public static byte[] GenerateSharedSecret(ECDiffieHellmanPublicKey publicKey, ECDiffieHellman privateKey)

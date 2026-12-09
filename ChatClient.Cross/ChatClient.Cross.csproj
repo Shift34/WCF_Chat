@@ -12,6 +12,12 @@
     <PackageReference Include="Avalonia.Fonts.Inter" Version="11.2.5" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Remove="Services\**" />
+    <Compile Remove="Hosting\**" />
+    <Compile Remove="Video\**" />
+    <Compile Remove="Converters\**" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\ChatCore\ChatCore.csproj" />
   </ItemGroup>
 </Project>
