@@ -3,8 +3,9 @@
         xmlns:local="using:ChatClient.Cross"
         x:Class="ChatClient.Cross.MainWindow"
         Title="Анонимный чат"
+        Icon="/Assets/app-icon.png"
         Width="980" Height="700"
-        MinWidth="760" MinHeight="560"
+        MinWidth="760" MinHeight="650"
         WindowStartupLocation="CenterScreen"
         SystemDecorations="None"
         CanResize="True"
@@ -43,7 +44,6 @@
             <TextBlock Text="Анонимный чат" Foreground="#F4F6FB" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
           </StackPanel>
           <StackPanel Grid.Column="1" Orientation="Horizontal">
-            <Button Classes="chrome" Content="—" Click="Minimize_Click" ToolTip.Tip="Свернуть"/>
             <Button Classes="chrome" Content="□" Click="Maximize_Click" ToolTip.Tip="Развернуть"/>
             <Button Classes="chrome close" Content="✕" Click="Close_Click" ToolTip.Tip="Закрыть"/>
           </StackPanel>

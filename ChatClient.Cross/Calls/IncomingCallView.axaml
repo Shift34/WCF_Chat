@@ -36,7 +36,7 @@
       </Border>
     </Grid>
     <TextBlock Text="Собеседник" Foreground="#F2F3F5" FontSize="24" FontWeight="SemiBold" HorizontalAlignment="Center"/>
-    <TextBlock Text="Входящий голосовой звонок…" Foreground="#949BA4" FontSize="14" HorizontalAlignment="Center" Margin="0,8,0,0"/>
+    <TextBlock x:Name="Subtitle" Text="Входящий голосовой звонок…" Foreground="#949BA4" FontSize="14" HorizontalAlignment="Center" Margin="0,8,0,0"/>
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,36,0,0" Spacing="28">
       <StackPanel HorizontalAlignment="Center">
         <Button Classes="round" Background="#ED4245" Click="Decline_Click" ToolTip.Tip="Отклонить">

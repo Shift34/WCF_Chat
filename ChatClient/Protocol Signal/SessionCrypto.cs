@@ -159,10 +159,7 @@ namespace ChatClient.ProtocolSignal
 
         public static byte[] Tag(byte[] macKey, byte[] data, int offset, int length)
         {
-            byte[] full = GostR501113.Hmac256(macKey, Slice(data, offset, length));
-            var tag = new byte[TagSize];
-            Buffer.BlockCopy(full, 0, tag, 0, TagSize);
-            return tag;
+            return MediaMacCache.Compute(macKey, data, offset, length, TagSize);
         }
 
         public static bool Verify(byte[] macKey, byte[] data, int offset, int length, byte[] tag, int tagOffset)
@@ -178,15 +175,36 @@ namespace ChatClient.ProtocolSignal
             Buffer.BlockCopy(tag, tagOffset, actual, 0, TagSize);
             return GostR501113.FixedEquals(Tag(macKey, data, offset, length), actual);
         }
+    }
 
-        private static byte[] Slice(byte[] data, int offset, int length)
+    internal static class MediaMacCache
+    {
+        [ThreadStatic]
+        private static byte[] _key;
+
+        [ThreadStatic]
+        private static KuznechikMediaMac _mac;
+
+        public static byte[] Compute(byte[] macKey, byte[] data, int offset, int length, int tagLength)
         {
-            if (offset == 0 && length == data.Length)
-                return data;
+            if (_mac == null || _key == null || _key.Length != macKey.Length || !KeysEqual(_key, macKey))
+            {
+                _mac?.Dispose();
+                _key = (byte[])macKey.Clone();
+                _mac = new KuznechikMediaMac(_key);
+            }
 
-            var slice = new byte[length];
-            Buffer.BlockCopy(data, offset, slice, 0, length);
-            return slice;
+            return _mac.Compute(data, offset, length, tagLength);
+        }
+
+        private static bool KeysEqual(byte[] left, byte[] right)
+        {
+            if (left.Length != right.Length)
+                return false;
+            int diff = 0;
+            for (int i = 0; i < left.Length; i++)
+                diff |= left[i] ^ right[i];
+            return diff == 0;
         }
     }
 }

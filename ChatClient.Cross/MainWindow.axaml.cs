@@ -9,6 +9,11 @@ namespace ChatClient.Cross
         public MainWindow()
         {
             InitializeComponent();
+            PropertyChanged += (_, e) =>
+            {
+                if (e.Property == WindowStateProperty && WindowState == WindowState.Minimized)
+                    WindowState = WindowState.Normal;
+            };
         }
 
         private void Title_PointerPressed(object sender, PointerPressedEventArgs e)
@@ -24,9 +29,6 @@ namespace ChatClient.Cross
 
             BeginMoveDrag(e);
         }
-
-        private void Minimize_Click(object sender, Avalonia.Interactivity.RoutedEventArgs e) =>
-            WindowState = WindowState.Minimized;
 
         private void Maximize_Click(object sender, Avalonia.Interactivity.RoutedEventArgs e) =>
             WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;

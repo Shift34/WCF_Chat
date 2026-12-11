@@ -522,7 +522,7 @@ namespace ChatCore
 
         public void RelayVoice(byte[] packet)
         {
-            if (packet == null || IsDirectConnected)
+            if (packet == null)
                 return;
 
             _hub?.RelayVoice(_userId, packet);
@@ -676,18 +676,37 @@ namespace ChatCore
             return true;
         }
 
-        private Task SendCallAsync(Action directSend, Func<Task> hubSend)
+        private async Task SendCallAsync(Action directSend, Func<Task> hubSend)
         {
-            if (_direct?.IsConnected == true)
+            // Звонки всегда дублируем через хаб: прямой канал Windows↔Android часто
+            // «подключён», но теряет CallRequest/CallAnswer — тогда входящий не всплывает
+            // или звонящий продолжает звонить после ответа.
+            Exception hubError = null;
+            if (_hub != null)
             {
-                directSend();
-                return Task.CompletedTask;
+                try
+                {
+                    await hubSend().ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    hubError = ex;
+                }
             }
 
-            if (_hub == null)
-                return Task.CompletedTask;
+            if (_direct?.IsConnected == true)
+            {
+                try
+                {
+                    directSend();
+                }
+                catch
+                {
+                }
+            }
 
-            return hubSend();
+            if (hubError != null && _direct?.IsConnected != true)
+                throw hubError;
         }
 
         private void AttachCall(DirectPeerLink link)

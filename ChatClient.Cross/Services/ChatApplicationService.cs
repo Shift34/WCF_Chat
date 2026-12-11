@@ -106,7 +106,7 @@ namespace ChatClient.Cross.Services
             _signature = new GostSignature();
             _signPublicKey = _signature.GetPublicKey();
 
-            _hubUrl = string.IsNullOrWhiteSpace(hubUrl) ? "http://72.56.85.36:8080/chat" : hubUrl.Trim();
+            _hubUrl = string.IsNullOrWhiteSpace(hubUrl) ? "http://72.56.77.55:8080/chat" : hubUrl.Trim();
             client = new ChatHubClient(_hubUrl, _postUi);
             client.GetConnectionAndPublicKey += GetConnectionAndPublicKey;
             client.GetConnectionProtocol += GetConnectionProtocol;
@@ -1513,10 +1513,8 @@ namespace ChatClient.Cross.Services
             call.OnStatusChanged += msg => _postUi(() => NotifyTransportStatus(msg));
             call.OnVolumeChanged += level => _postUi(() =>
             {
-                _viewModel.MyGlowOpacity = level > 0.05f && !_isMuted ? 1 : 0;
-                if (level > 0.08f && !_isMuted)
-                    SetMyVoiceStatus("Говорите…");
-                else if (!_isMuted)
+                _viewModel.MyGlowOpacity = level > 0.012f && !_isMuted ? 1 : 0;
+                if (!_isMuted)
                     SetMyVoiceStatus(null);
             });
             return call;

@@ -12,6 +12,7 @@ namespace ChatClient.ProtocolSignal
         private readonly object _lockObj = new object();
         private byte[] _gammaBuffer;
         private int _gammaBufferOffset;
+        private readonly byte[] _packetNumberBytes = new byte[8];
 
         public KuznechikStreaming(byte[] key)
         {
@@ -78,9 +79,9 @@ namespace ChatClient.ProtocolSignal
             lock (_lockObj)
             {
                 Array.Copy(_iv, _counter, 16);
-                byte[] number = BitConverter.GetBytes(packetNumber);
+                WriteInt64(_packetNumberBytes, packetNumber);
                 for (int i = 0; i < 8; i++)
-                    _counter[i] ^= number[i];
+                    _counter[i] ^= _packetNumberBytes[i];
                 _gammaBufferOffset = 16;
 
                 int processed = 0;
@@ -142,8 +143,8 @@ namespace ChatClient.ProtocolSignal
 
         private void GenerateGammaBlock()
         {
-            byte[] encryptedCounter = _kuznechik.EncryptLoaded(_counter);
-            Array.Copy(encryptedCounter, 0, _gammaBuffer, 0, 16);
+            Array.Copy(_counter, _gammaBuffer, 16);
+            _kuznechik.EncryptInPlace(_gammaBuffer);
 
             // В режиме CTR по ГОСТ Р 34.13-2015 увеличивается младшая
             // 64-битная половина 128-битного счетчика.
@@ -155,6 +156,21 @@ namespace ChatClient.ProtocolSignal
             }
 
             _gammaBufferOffset = 0;
+        }
+
+        private static void WriteInt64(byte[] dest, long value)
+        {
+            unchecked
+            {
+                dest[0] = (byte)value;
+                dest[1] = (byte)(value >> 8);
+                dest[2] = (byte)(value >> 16);
+                dest[3] = (byte)(value >> 24);
+                dest[4] = (byte)(value >> 32);
+                dest[5] = (byte)(value >> 40);
+                dest[6] = (byte)(value >> 48);
+                dest[7] = (byte)(value >> 56);
+            }
         }
 
         public void Dispose()
@@ -365,7 +381,25 @@ namespace ChatClient.ProtocolSignal
         internal byte[] EncryptLoaded(byte[] block)
         {
             ValidateBlock(block);
-            return EncryptBlockWithRoundKeys(block);
+            byte[] copy = (byte[])block.Clone();
+            EncryptInPlace(copy);
+            return copy;
+        }
+
+        /// <summary>
+        /// Шифрует 16-байтный блок на месте без аллокаций — для CTR/имитовставки в звонках.
+        /// </summary>
+        internal void EncryptInPlace(byte[] block)
+        {
+            ValidateBlock(block);
+            for (int round = 0; round < 9; round++)
+            {
+                KuzXInPlace(block, iterK[round]);
+                KuzSInPlace(block);
+                KuzLInPlace(block);
+            }
+
+            KuzXInPlace(block, iterK[9]);
         }
 
         public byte[] EncryptBlock(byte[] block, byte[] masterKey)
@@ -373,7 +407,9 @@ namespace ChatClient.ProtocolSignal
             ValidateBlock(block);
             ValidateKey(masterKey);
             KuzKeyGen(masterKey);
-            return EncryptBlockWithRoundKeys(block);
+            byte[] copy = (byte[])block.Clone();
+            EncryptInPlace(copy);
+            return copy;
         }
 
         public byte[] DecryptBlock(byte[] block, byte[] masterKey)
@@ -387,13 +423,36 @@ namespace ChatClient.ProtocolSignal
         private byte[] EncryptBlockWithRoundKeys(byte[] input)
         {
             byte[] block = (byte[])input.Clone();
-            for (int round = 0; round < 9; round++)
-            {
-                block = KuzX(block, iterK[round]);
-                block = KuzS(block);
-                block = KuzL(block);
-            }
-            return KuzX(block, iterK[9]);
+            EncryptInPlace(block);
+            return block;
+        }
+
+        private static void KuzXInPlace(byte[] state, byte[] key)
+        {
+            for (int i = 0; i < 16; i++)
+                state[i] ^= key[i];
+        }
+
+        private static void KuzSInPlace(byte[] state)
+        {
+            for (int i = 0; i < 16; i++)
+                state[i] = Pi[state[i]];
+        }
+
+        private static void KuzLInPlace(byte[] state)
+        {
+            for (int i = 0; i < 16; i++)
+                KuzRInPlace(state);
+        }
+
+        private static void KuzRInPlace(byte[] state)
+        {
+            byte a15 = 0;
+            for (int i = 0; i <= 15; i++)
+                a15 ^= KuzMulInGF(state[i], LVec[i]);
+            for (int i = 15; i > 0; i--)
+                state[i] = state[i - 1];
+            state[0] = a15;
         }
 
         private byte[] DecryptBlockWithRoundKeys(byte[] input)

@@ -87,7 +87,7 @@
   </UserControl.Styles>
 
   <Grid>
-    <Grid RowDefinitions="Auto,Auto,*,Auto">
+    <Grid x:Name="ShellGrid" RowDefinitions="Auto,0,*,Auto">
       <Border Background="#161920" Padding="22,14" BorderBrush="#242833" BorderThickness="0,0,0,1">
         <WrapPanel Orientation="Horizontal">
           <StackPanel Margin="0,0,16,8" VerticalAlignment="Center">
@@ -99,15 +99,11 @@
               <TextBlock Text="Анонимный чат" Foreground="#F4F6FB" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
             </StackPanel>
             <TextBlock Text="СЕССИЯ" Foreground="#7E8798" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,6"/>
-            <StackPanel Orientation="Horizontal">
-              <Ellipse Width="8" Height="8" Fill="#3DDC97" VerticalAlignment="Center" Margin="0,0,8,0"/>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <Ellipse Width="8" Height="8" Fill="#3DDC97" VerticalAlignment="Center" Margin="0,1,8,0"/>
               <TextBlock x:Name="StatusText" Text="Подключение…" Foreground="#F4F6FB" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
-              <Border x:Name="DirectLink" Width="36" Height="36" Margin="8,0,0,0" CornerRadius="12" IsVisible="False"
-                      ToolTip.Tip="Прямой канал активен: сообщения и сигнализация звонков идут между вами, сервер их не передаёт.">
-                <Path Fill="#7C6BF2" Width="16" Height="16" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
-                      Data="M3.9,12c0,-1.71 1.39,-3.1 3.1,-3.1h4V7H7c-2.76,0 -5,2.24 -5,5s2.24,5 5,5h4v-1.9H7c-1.71,0 -3.1,-1.39 -3.1,-3.1z M8,13h8v-2H8v2z M17,7h-4v1.9h4c1.71,0 3.1,1.39 3.1,3.1s-1.39,3.1 -3.1,3.1h-4V17h4c2.76,0 5,-2.24 5,-5s-2.24,-5 -5,-5z"/>
-              </Border>
             </StackPanel>
+            <Border x:Name="DirectLink" IsVisible="False"/>
           </StackPanel>
           <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
             <Button x:Name="CallButton" Classes="icon" Margin="0,0,4,0" IsVisible="False" Click="CallButton_Click" ToolTip.Tip="Позвонить">
@@ -157,8 +153,8 @@
         <calls:VideoOverlayView x:Name="VideoOverlay"/>
       </Grid>
 
-      <Border Grid.Row="3" Background="#12141A" Padding="16,10,16,14" x:Name="Composer" IsVisible="False">
-        <Grid ColumnDefinitions="*,Auto">
+      <Border Grid.Row="3" Background="#12141A" Padding="16,10,16,14" MinHeight="72" x:Name="Composer" IsVisible="False" ZIndex="5">
+          <Grid ColumnDefinitions="*,Auto">
           <TextBox x:Name="Input" Watermark="Написать сообщение" Background="#232833" Foreground="#F4F6FB" FontSize="15"
                    Padding="16,12" CornerRadius="16" BorderBrush="#2C3342" BorderThickness="1" MinHeight="48" MaxHeight="140"
                    TextWrapping="Wrap" AcceptsReturn="False" VerticalContentAlignment="Center" KeyDown="Input_KeyDown"/>

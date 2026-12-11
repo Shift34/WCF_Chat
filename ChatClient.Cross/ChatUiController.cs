@@ -66,7 +66,7 @@ namespace ChatClient.Cross
             _session.StatusChanged += text => Dispatcher.UIThread.Post(() => _statusText.Text = text);
             _session.PhaseChanged += () => Dispatcher.UIThread.Post(ApplyPhase);
             _session.LineAdded += line => Dispatcher.UIThread.Post(() => AddLine(line));
-            _session.DirectStateChanged += up => Dispatcher.UIThread.Post(() => _directLink.IsVisible = up);
+            _directLink.IsVisible = false;
             root.AttachedToVisualTree += async (_, _) => await ConnectAsync();
         }
 

@@ -10,8 +10,8 @@ namespace ChatClient.Cross
     {
         private const int SampleRate = 16000;
         private const int BytesPerMillisecond = SampleRate * 2 / 1000;
-        private const int MaxBufferMs = 120;
-        private const int PrerollMs = 40;
+        private const int MaxBufferMs = 60;
+        private const int PrerollMs = 0;
 
         private readonly ICallDevices _devices;
         private readonly Action<byte[]> _relay;
@@ -26,14 +26,22 @@ namespace ChatClient.Cross
         private bool _playbackStarted;
         private bool _muted;
         private bool _udpAnnounced;
+        private readonly object _playLock = new object();
         private bool _sameMachine;
         private long _packetCounter;
         private long _lastPlayed = -1;
         private int _volumeTick;
+        private int _peerVolumeTick;
+        private bool _peerSelfMuted;
         private int _lastUdpTicks;
+        private int _macFailTicks;
+        private bool _inboundAnnounced;
+        private bool _captureStarted;
 
         public event Action<string> StatusChanged;
         public event Action<float> VolumeChanged;
+        public event Action<float> PeerVolumeChanged;
+        public event Action<bool> PeerSelfMutedChanged;
 
         public VoiceEngine(ICallDevices devices, Action<byte[]> relay)
         {
@@ -90,16 +98,21 @@ namespace ChatClient.Cross
 
         public void BeginLocalAudio()
         {
-            if (_active)
-                return;
-
             _active = true;
-            _devices.ClearPlayback();
             _playbackStarted = false;
-            _lastPlayed = -1;
+            _macFailTicks = 0;
+            _inboundAnnounced = false;
             _cleanup.Reset();
+            _devices.ClearPlayback();
+            // Всегда пересоздаём динамик: повторный answer/keys не должен оставлять мёртвый track.
             _devices.PreparePlayback();
-            _devices.StartCapture(OnMicrophone);
+            _devices.SetVolume(1f);
+            if (!_captureStarted)
+            {
+                _lastPlayed = -1;
+                _devices.StartCapture(OnMicrophone);
+                _captureStarted = true;
+            }
         }
 
         public void SetMute(bool mute)
@@ -116,9 +129,7 @@ namespace ChatClient.Cross
 
         public void PlayRelay(byte[] data)
         {
-            if (_udpAnnounced || data == null)
-                return;
-            if (unchecked(Environment.TickCount - _lastUdpTicks) < 400)
+            if (data == null)
                 return;
 
             PlayPacket(data);
@@ -129,6 +140,9 @@ namespace ChatClient.Cross
             _active = false;
             _playbackStarted = false;
             _udpAnnounced = false;
+            _captureStarted = false;
+            _inboundAnnounced = false;
+            _macFailTicks = 0;
             try { _devices.StopCapture(); } catch { }
             try { _devices.StopPlayback(); } catch { }
             try { _devices.ClearPlayback(); } catch { }
@@ -153,13 +167,6 @@ namespace ChatClient.Cross
             if (!_active || length <= 0 || (length & 1) != 0)
                 return;
 
-            if (_muted)
-            {
-                if ((_volumeTick++ & 3) == 0)
-                    VolumeChanged?.Invoke(0);
-                return;
-            }
-
             try
             {
                 lock (_cryptoLock)
@@ -169,16 +176,23 @@ namespace ChatClient.Cross
                 }
 
                 byte[] clean = new byte[length];
-                Buffer.BlockCopy(buffer, 0, clean, 0, length);
-                _cleanup.ProcessCapture(clean, length, _sameMachine);
-
-                if ((_volumeTick++ & 3) == 0)
-                    VolumeChanged?.Invoke(Peak(clean, length));
+                if (_muted)
+                {
+                    if ((_volumeTick++ & 1) == 0)
+                        VolumeChanged?.Invoke(0);
+                }
+                else
+                {
+                    Buffer.BlockCopy(buffer, 0, clean, 0, length);
+                    _cleanup.ProcessCapture(clean, length, _sameMachine);
+                    if ((_volumeTick++ & 1) == 0)
+                        VolumeChanged?.Invoke(Peak(clean, length));
+                }
 
                 long packetNumber = Interlocked.Increment(ref _packetCounter) - 1;
                 byte[] packet = new byte[length + 10 + MediaAuthenticator.TagSize];
                 packet[0] = 0x01;
-                packet[1] = MediaAuthenticator.VoiceAuthenticated;
+                packet[1] = (byte)(MediaAuthenticator.VoiceAuthenticated | (_muted ? 1 : 0));
                 Array.Copy(BitConverter.GetBytes(packetNumber), 0, packet, 2, 8);
                 Array.Copy(clean, 0, packet, 10, length);
 
@@ -194,10 +208,15 @@ namespace ChatClient.Cross
                 byte[] tag = MediaAuthenticator.Tag(macKey, packet, 0, length + 10);
                 Buffer.BlockCopy(tag, 0, packet, length + 10, tag.Length);
 
-                if (_udp != null && _remote != null)
+                bool udpReady = _udp != null && _remote != null;
+                if (udpReady)
                     _udp.Send(packet, packet.Length, _remote);
 
-                if (!_udpAnnounced)
+                // Пока прямой UDP жив — не дублируем через hub (лишний CPU/лаг на телефоне).
+                bool directHealthy = udpReady
+                    && _udpAnnounced
+                    && unchecked(Environment.TickCount - _lastUdpTicks) < 2000;
+                if (!directHealthy)
                     _relay?.Invoke(packet);
             }
             catch
@@ -252,7 +271,7 @@ namespace ChatClient.Cross
 
             try
             {
-                if (packet[1] != MediaAuthenticator.VoiceAuthenticated || packet.Length < 10 + MediaAuthenticator.TagSize)
+                if ((packet[1] & MediaAuthenticator.VoiceAuthenticated) == 0 || packet.Length < 10 + MediaAuthenticator.TagSize)
                     return;
 
                 long packetNumber = BitConverter.ToInt64(packet, 2);
@@ -263,8 +282,22 @@ namespace ChatClient.Cross
                 byte[] macKey;
                 lock (_cryptoLock)
                     macKey = _macKey;
-                if (macKey == null || !MediaAuthenticator.Verify(macKey, packet, 0, 10 + payloadLength, packet, 10 + payloadLength))
+                if (macKey == null)
+                {
+                    if (_macFailTicks++ == 0)
+                        StatusChanged?.Invoke("Голос: нет ключа для входящего звука");
                     return;
+                }
+
+                if (!MediaAuthenticator.Verify(macKey, packet, 0, 10 + payloadLength, packet, 10 + payloadLength))
+                {
+                    if (_macFailTicks++ == 8)
+                        StatusChanged?.Invoke("Голос: входящие пакеты отброшены (MAC)");
+                    return;
+                }
+
+                lock (_playLock)
+                {
                 if (packetNumber <= _lastPlayed)
                     return;
 
@@ -278,41 +311,29 @@ namespace ChatClient.Cross
                     _receiveCrypto.XorPacket(audio, 0, audio.Length, packetNumber);
                 }
 
-                if (_lastPlayed >= 0 && packetNumber > _lastPlayed + 1)
-                    FillGap(packetNumber - _lastPlayed - 1, payloadLength);
-
+                // Пропуски не заполняем тишиной — на телефоне это копится в задержку.
                 _lastPlayed = packetNumber;
+                NotePeerSelfMuted((packet[1] & 1) != 0);
                 _cleanup.ProcessPlayback(audio, audio.Length, _sameMachine);
+                if ((_peerVolumeTick++ & 1) == 0)
+                    PeerVolumeChanged?.Invoke(Peak(audio, audio.Length));
 
                 if (_devices.BufferedBytes > MaxBufferMs * BytesPerMillisecond)
-                    return;
+                    _devices.ClearPlayback();
 
                 _devices.AddSamples(audio, audio.Length);
-                if (!_playbackStarted && _devices.BufferedBytes >= PrerollMs * BytesPerMillisecond)
+                _playbackStarted = true;
+                _devices.Play();
+                if (!_inboundAnnounced)
                 {
-                    _devices.Play();
-                    _playbackStarted = true;
+                    _inboundAnnounced = true;
+                    StatusChanged?.Invoke("Голос: входящий звук");
+                }
                 }
             }
             catch
             {
             }
-        }
-
-        private void FillGap(long missingPackets, int frameBytes)
-        {
-            int packets = (int)Math.Min(missingPackets, 4);
-            if (packets <= 0 || frameBytes <= 0)
-                return;
-
-            int bytes = packets * frameBytes;
-            int room = MaxBufferMs * BytesPerMillisecond - _devices.BufferedBytes;
-            if (room <= 0)
-                return;
-
-            bytes = Math.Min(bytes, room) & ~1;
-            if (bytes > 0)
-                _devices.AddSamples(new byte[bytes], bytes);
         }
 
         private void Punch()
@@ -337,6 +358,15 @@ namespace ChatClient.Cross
             client.Client.SendBufferSize = 65536;
             client.Client.ReceiveBufferSize = 65536;
             return client;
+        }
+
+        private void NotePeerSelfMuted(bool muted)
+        {
+            if (_peerSelfMuted == muted)
+                return;
+
+            _peerSelfMuted = muted;
+            PeerSelfMutedChanged?.Invoke(muted);
         }
 
         private static float Peak(byte[] buffer, int length)
@@ -437,10 +467,7 @@ namespace ChatClient.Cross
                         if (a > peak)
                             peak = a;
 
-                        float target = _open ? 1f : 0f;
-                        float speed = target > _gain ? GainAttack : GainRelease;
-                        _gain += (target - _gain) * speed;
-                        y = SoftLimit(y * _gain);
+                        y = SoftLimit(y);
                         WriteSample(buffer, i, y);
                     }
 

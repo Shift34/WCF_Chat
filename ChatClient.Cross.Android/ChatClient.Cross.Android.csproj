@@ -9,6 +9,7 @@
     <ApplicationVersion>1</ApplicationVersion>
     <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
     <AndroidEnableAssemblyCompression>false</AndroidEnableAssemblyCompression>
+    <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
     <RunAOTCompilation>false</RunAOTCompilation>
     <PublishTrimmed>false</PublishTrimmed>
@@ -28,5 +29,11 @@
   </ItemGroup>
   <ItemGroup>
     <AndroidResource Include="Resources\values\styles.xml" />
+    <AndroidResource Include="Resources\mipmap-mdpi\*.png" />
+    <AndroidResource Include="Resources\mipmap-hdpi\*.png" />
+    <AndroidResource Include="Resources\mipmap-xhdpi\*.png" />
+    <AndroidResource Include="Resources\mipmap-xxhdpi\*.png" />
+    <AndroidResource Include="Resources\mipmap-xxxhdpi\*.png" />
+    <AndroidResource Include="Resources\drawable\*.png" />
   </ItemGroup>
 </Project>

@@ -20,4 +20,7 @@
   <ItemGroup>
     <ProjectReference Include="..\ChatCore\ChatCore.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <AvaloniaResource Include="Assets\**" />
+  </ItemGroup>
 </Project>

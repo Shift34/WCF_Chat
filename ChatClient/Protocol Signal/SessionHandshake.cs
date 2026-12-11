@@ -58,7 +58,7 @@ namespace ChatClient.ProtocolSignal
                 return false;
 
             PeerUkm = (byte[])peerUkm.Clone();
-            CombinedUkm = Combine(ownId, peerId, OwnUkm, PeerUkm);
+            CombinedUkm = Combine(ownId, ownEph, OwnUkm, peerId, peerEph, PeerUkm);
             CanonicalContext = BuildContext(ownId, ownEph, OwnUkm, peerId, peerEph, PeerUkm);
             return CombinedUkm != null && CanonicalContext != null;
         }
@@ -116,11 +116,11 @@ namespace ChatClient.ProtocolSignal
                 Prefix(idB), Prefix(ephB), Prefix(ukmB));
         }
 
-        private static byte[] Combine(byte[] idA, byte[] idB, byte[] ukmA, byte[] ukmB)
+        private static byte[] Combine(byte[] idA, byte[] ephA, byte[] ukmA, byte[] idB, byte[] ephB, byte[] ukmB)
         {
-            if (Compare(idA, idB) <= 0)
-                return Concat(ukmA, ukmB);
-            return Concat(ukmB, ukmA);
+            if (Rank(idA, ephA, ukmA, idB, ephB, ukmB) > 0)
+                return Concat(ukmB, ukmA);
+            return Concat(ukmA, ukmB);
         }
 
         private static byte[] Transcript(byte[] idSelf, byte[] ephSelf, byte[] idPeer, byte[] ephPeer, byte[] ukm)

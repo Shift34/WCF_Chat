@@ -18,13 +18,15 @@ namespace ChatClient
     public sealed class SimpleVideoCall : IDisposable
     {
         private const byte Magic = 0x02;
+        private const byte FrameType = 0x01;
+        private const byte CameraOffType = 0x00;
         private const int HeaderSize = 22;
         private const int MaxPayload = 1100;
-        private const int MaxRelayJpeg = 180 * 1024;
-        private const int MaxWidth = 640;
-        private const int MaxHeight = 480;
+        private const int MaxRelayJpeg = 96 * 1024;
+        private const int MaxWidth = 480;
+        private const int MaxHeight = 360;
         private const int TargetFpsMs = 33;
-        private const long JpegQuality = 80L;
+        private const long JpegQuality = 72L;
 
         private UdpClient _udpClient;
         private VideoCaptureDevice _camera;
@@ -35,8 +37,12 @@ namespace ChatClient
         private readonly object _sendLock = new object();
         private long _frameSequence;
         private long _lastCompletedSequence;
-        private bool _active;
+        private long _remoteCutoff = -1;
+        private int _lastRemoteTicks;
+        private Timer _remoteIdle;
+        private bool _sending;
         private DateTime _lastCaptureUtc;
+        private int _encodeBusy;
         private int _localPreviewQueued;
         private int _remotePreviewQueued;
         private readonly Dictionary<long, FrameAssembly> _assemblies = new Dictionary<long, FrameAssembly>();
@@ -44,6 +50,7 @@ namespace ChatClient
 
         public event Action<BitmapSource> RemoteFrameReceived;
         public event Action<BitmapSource> LocalFrameCaptured;
+        public event Action RemoteCameraStopped;
         public event Action<string> StatusChanged;
 
         public SimpleVideoCall(Dispatcher uiDispatcher)
@@ -103,35 +110,45 @@ namespace ChatClient
 
         public void Start()
         {
-            if (_active)
-                return;
-
-            _active = true;
+            _sending = true;
             _lastCaptureUtc = DateTime.MinValue;
             EnsureCamera();
-            if (_camera != null)
-            {
-                _camera.NewFrame += OnNewFrame;
-                _camera.Start();
-                var size = _camera.VideoResolution != null ? _camera.VideoResolution.FrameSize : Size.Empty;
-                string mode = size.Width > 0 ? size.Width + "×" + size.Height : "авто";
-                StatusChanged?.Invoke("Видео: камера " + mode + ", до 640×480, 12 кадр/с");
-            }
-            else
+            if (_camera == null)
             {
                 StatusChanged?.Invoke("Видео: камера не найдена");
+                return;
             }
+
+            if (!_camera.IsRunning)
+            {
+                _camera.NewFrame -= OnNewFrame;
+                _camera.NewFrame += OnNewFrame;
+                _camera.Start();
+            }
+
+            var size = _camera.VideoResolution != null ? _camera.VideoResolution.FrameSize : Size.Empty;
+            string mode = size.Width > 0 ? size.Width + "×" + size.Height : "авто";
+            StatusChanged?.Invoke("Видео: камера " + mode + ", до 480×360, ~30 кадр/с");
         }
 
-        public void Stop()
+        public void StopCapture()
         {
-            _active = false;
+            bool wasSending = _sending;
+            _sending = false;
             if (_camera != null)
             {
                 _camera.NewFrame -= OnNewFrame;
                 try { _camera.SignalToStop(); _camera.WaitForStop(); } catch { }
+                _camera = null;
             }
 
+            if (wasSending)
+                SendCameraOff();
+        }
+
+        public void Stop()
+        {
+            StopCapture();
             lock (_assemblies)
                 _assemblies.Clear();
         }
@@ -139,6 +156,9 @@ namespace ChatClient
         public void Dispose()
         {
             Stop();
+            Timer idle = _remoteIdle;
+            _remoteIdle = null;
+            try { idle?.Dispose(); } catch { }
             CloseUdp();
             lock (_cryptoLock)
             {
@@ -175,8 +195,10 @@ namespace ChatClient
                     continue;
 
                 int score = Math.Abs(mode.FrameSize.Width - MaxWidth) + Math.Abs(mode.FrameSize.Height - MaxHeight);
-                if (mode.AverageFrameRate < 12 || mode.AverageFrameRate > 30)
-                    score += 400;
+                if (mode.AverageFrameRate < 50)
+                    score += 200;
+                else if (mode.AverageFrameRate > 65)
+                    score += 80;
                 if (score < bestScore)
                 {
                     bestScore = score;
@@ -189,34 +211,52 @@ namespace ChatClient
 
         private void OnNewFrame(object sender, NewFrameEventArgs eventArgs)
         {
-            if (!_active || eventArgs.Frame == null)
+            if (!_sending || eventArgs.Frame == null)
                 return;
 
             if ((DateTime.UtcNow - _lastCaptureUtc).TotalMilliseconds < TargetFpsMs)
                 return;
 
-            _lastCaptureUtc = DateTime.UtcNow;
+            // Не копим очередь: если прошлый кадр ещё кодируется — пропускаем этот.
+            if (Interlocked.CompareExchange(ref _encodeBusy, 1, 0) != 0)
+                return;
 
+            Bitmap snapshot;
             try
             {
-                using (Bitmap frame = (Bitmap)eventArgs.Frame.Clone())
-                using (Bitmap scaled = Fit(frame, MaxWidth, MaxHeight))
-                {
-                    byte[] jpeg = EncodeJpeg(scaled, JpegQuality);
-                    using (Bitmap mirrored = (Bitmap)scaled.Clone())
-                    {
-                        mirrored.RotateFlip(RotateFlipType.RotateNoneFlipX);
-                        PostLocalPreview(EncodeJpeg(mirrored, JpegQuality));
-                    }
-
-                    if (_relaySend != null || (_remoteEndPoint != null && _udpClient != null))
-                        SendFrame(jpeg);
-                }
+                snapshot = (Bitmap)eventArgs.Frame.Clone();
             }
             catch (Exception ex)
             {
+                Interlocked.Exchange(ref _encodeBusy, 0);
                 StatusChanged?.Invoke("Видео: ошибка захвата — " + ex.Message);
+                return;
             }
+
+            _lastCaptureUtc = DateTime.UtcNow;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    using (snapshot)
+                    using (Bitmap scaled = Fit(snapshot, MaxWidth, MaxHeight))
+                    {
+                        byte[] jpeg = EncodeJpeg(scaled, JpegQuality);
+                        PostLocalPreview(jpeg);
+
+                        if (_relaySend != null || (_remoteEndPoint != null && _udpClient != null))
+                            SendFrame(jpeg);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    StatusChanged?.Invoke("Видео: ошибка захвата — " + ex.Message);
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _encodeBusy, 0);
+                }
+            });
         }
 
         private static void SaveJpeg(Bitmap bitmap, Stream stream)
@@ -245,8 +285,50 @@ namespace ChatClient
             }
         }
 
+        private void SendCameraOff()
+        {
+            Action<byte[]> relay = _relaySend;
+            if (relay == null && (_remoteEndPoint == null || _udpClient == null))
+                return;
+
+            long sequence = Interlocked.Increment(ref _frameSequence);
+            byte[] empty = Array.Empty<byte>();
+            byte[] mac;
+            lock (_cryptoLock)
+            {
+                if (_crypto == null)
+                    return;
+                mac = _crypto.ComputeMac(sequence, 0, 1, empty, 0, 0);
+            }
+
+            if (mac == null)
+                return;
+
+            byte[] packet = new byte[HeaderSize];
+            packet[0] = Magic;
+            packet[1] = CameraOffType;
+            Array.Copy(BitConverter.GetBytes(sequence), 0, packet, 2, 8);
+            Array.Copy(BitConverter.GetBytes((ushort)1), 0, packet, 12, 2);
+            Array.Copy(mac, 0, packet, 14, 8);
+
+            for (int i = 0; i < 3; i++)
+            {
+                if (relay != null)
+                {
+                    relay(packet);
+                    continue;
+                }
+
+                lock (_sendLock)
+                    _udpClient?.Send(packet, packet.Length, _remoteEndPoint);
+            }
+        }
+
         private void SendFrame(byte[] jpeg)
         {
+            if (!_sending)
+                return;
+
             Action<byte[]> relay = _relaySend;
             if (relay != null && (jpeg.Length == 0 || jpeg.Length > MaxRelayJpeg))
                 return;
@@ -273,7 +355,7 @@ namespace ChatClient
 
                 byte[] packet = new byte[HeaderSize + length];
                 packet[0] = Magic;
-                packet[1] = 0x01;
+                packet[1] = FrameType;
                 Array.Copy(BitConverter.GetBytes(sequence), 0, packet, 2, 8);
                 Array.Copy(BitConverter.GetBytes((ushort)i), 0, packet, 10, 2);
                 Array.Copy(BitConverter.GetBytes((ushort)fragmentCount), 0, packet, 12, 2);
@@ -315,7 +397,16 @@ namespace ChatClient
 
         private void ProcessPacket(byte[] packet)
         {
-            if (packet == null || packet.Length < HeaderSize || packet[0] != Magic || packet[1] != 0x01)
+            if (packet == null || packet.Length < HeaderSize || packet[0] != Magic)
+                return;
+
+            if (packet[1] == CameraOffType)
+            {
+                HandleCameraOff(packet);
+                return;
+            }
+
+            if (packet[1] != FrameType)
                 return;
 
             long sequence = BitConverter.ToInt64(packet, 2);
@@ -323,7 +414,7 @@ namespace ChatClient
             int fragmentCount = BitConverter.ToUInt16(packet, 12);
             if (fragmentCount <= 0 || fragmentIndex >= fragmentCount)
                 return;
-            if (sequence <= _lastCompletedSequence)
+            if (sequence <= _lastCompletedSequence || sequence <= _remoteCutoff)
                 return;
 
             int payloadLength = packet.Length - HeaderSize;
@@ -367,7 +458,58 @@ namespace ChatClient
                     return;
             }
 
+            NoteRemoteFrame();
             PostRemotePreview(frame);
+        }
+
+        private void HandleCameraOff(byte[] packet)
+        {
+            long sequence = BitConverter.ToInt64(packet, 2);
+            int fragmentIndex = BitConverter.ToUInt16(packet, 10);
+            int fragmentCount = BitConverter.ToUInt16(packet, 12);
+            if (fragmentCount != 1 || fragmentIndex != 0 || packet.Length != HeaderSize)
+                return;
+
+            byte[] mac = new byte[8];
+            Array.Copy(packet, 14, mac, 0, 8);
+            byte[] empty = Array.Empty<byte>();
+            lock (_cryptoLock)
+            {
+                if (_crypto == null || !_crypto.VerifyMac(sequence, 0, 1, empty, 0, 0, mac))
+                    return;
+                if (!_crypto.AcceptFrame(sequence))
+                    return;
+            }
+
+            if (sequence <= _remoteCutoff)
+                return;
+
+            _remoteCutoff = sequence;
+            _lastRemoteTicks = 0;
+            RemoteCameraStopped?.Invoke();
+        }
+
+        private void NoteRemoteFrame()
+        {
+            _lastRemoteTicks = Environment.TickCount;
+            if (_remoteIdle != null)
+                return;
+
+            var timer = new Timer(_ => CheckRemoteIdle(), null, 400, 400);
+            if (Interlocked.CompareExchange(ref _remoteIdle, timer, null) != null)
+                timer.Dispose();
+        }
+
+        private void CheckRemoteIdle()
+        {
+            int last = _lastRemoteTicks;
+            if (last == 0 || unchecked(Environment.TickCount - last) < 1200)
+                return;
+
+            if (Interlocked.CompareExchange(ref _lastRemoteTicks, 0, last) != last)
+                return;
+
+            RemoteCameraStopped?.Invoke();
         }
 
         private void DropStaleAssemblies(long completed)

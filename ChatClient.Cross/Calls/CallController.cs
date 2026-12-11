@@ -22,7 +22,12 @@ namespace ChatClient.Cross
         private string _pendingVideoHost;
         private int _pendingVideoPort;
         private bool _inCall;
+        private bool _cameraWhenConnected;
+        private bool _incomingVideo;
+        private bool _startCameraWhenVideoArrives;
+        private const int VideoCallMark = 100000;
         private bool _videoOn;
+        private bool _videoOpen;
         private bool _videoViaServer;
         private bool _videoInvitePending;
         private bool _videoAcceptStarted;
@@ -41,7 +46,7 @@ namespace ChatClient.Cross
             _session.CallAnswered += (accept, ip, port) => Ui(() => OnAnswered(accept, ip, port));
             _session.CallEnded += () => Ui(() =>
             {
-                if (_inCall || _videoOn)
+                if (_inCall || _videoOpen)
                     _session.Notify("Собеседник завершил звонок");
                 StopLocal();
             });
@@ -76,14 +81,16 @@ namespace ChatClient.Cross
             _stage.MuteClicked += (_, _) => ToggleMute();
             _stage.OwnTileClicked += (_, _) => ToggleMute();
             _stage.CameraClicked += async (_, _) => await ToggleVideoAsync();
+            _stage.FlipCameraClicked += (_, _) => CallDevices.Shared.SwitchCamera();
             _stage.VolumeChanged += volume => _voice?.SetVolume(volume);
             _overlay.MuteClicked += (_, _) => ToggleMute();
+            _overlay.FlipCameraClicked += (_, _) => CallDevices.Shared.SwitchCamera();
             _overlay.EndClicked += (_, _) => StopVideo(notify: true);
             _incoming.Accepted += async (_, _) => await AcceptAsync();
             _incoming.Declined += async (_, _) => await DeclineAsync();
         }
 
-        public async Task StartVoiceAsync()
+        public async Task StartVoiceAsync(bool withCamera = false)
         {
             if (_session.Phase != ChatPhase.InChat || _inCall)
                 return;
@@ -98,11 +105,15 @@ namespace ChatClient.Cross
                 EnsureVoice();
                 ApplyVoiceKeys();
                 _voicePort = _voice.Bind(NextPort("voice.port", 9400, 9690));
-                await _session.SendCallRequestAsync(_session.LocalAddress, _voicePort);
+                int advertisedPort = _voicePort + (withCamera ? VideoCallMark : 0);
+                await _session.SendCallRequestAsync(_session.LocalAddress, advertisedPort);
                 _inCall = true;
+                _cameraWhenConnected = withCamera;
                 ShowCallChrome();
+                _stage.SetPeerRinging(true);
                 PlayOutgoingTone();
-                _session.Notify("Звонок...");
+                SetDevicesCallActive(true);
+                _session.Notify(withCamera ? "Видеозвонок..." : "Звонок...");
             }
             catch (Exception ex)
             {
@@ -113,7 +124,7 @@ namespace ChatClient.Cross
 
         public async Task HangUpAsync()
         {
-            if (!_inCall && !_videoOn)
+            if (!_inCall && !_videoOpen)
                 return;
 
             bool voice = _inCall;
@@ -134,10 +145,43 @@ namespace ChatClient.Cross
         {
             if (_videoOn)
             {
-                StopVideo(notify: true);
+                _video?.Stop();
+                _videoOn = false;
+                SetCameraButtons(false);
+                _stage.ClearLocal();
+                _overlay.ClearLocal();
+                _session.Notify("Камера выключена.");
                 return;
             }
 
+            if (_videoOpen && _video != null)
+            {
+                try
+                {
+                    await CallDevices.Shared.PrepareCameraAsync();
+                    _video.Start();
+                    _videoOn = true;
+                    ShowCallChrome();
+                }
+                catch (Exception ex)
+                {
+                    _session.Notify("Видео: " + ex.Message);
+                }
+
+                return;
+            }
+
+            if (!_inCall)
+            {
+                await StartVoiceAsync(withCamera: true);
+                return;
+            }
+
+            await BeginVideoSessionAsync();
+        }
+
+        private async Task BeginVideoSessionAsync()
+        {
             if (!_session.HasCipher)
             {
                 _session.Notify("Сначала найдите собеседника.");
@@ -172,13 +216,11 @@ namespace ChatClient.Cross
                 ApplyVideoKeys();
                 _video.Start();
                 _videoOn = true;
-                if (_inCall)
-                    ShowCallChrome();
-                else
-                    ShowVideoOnlyChrome();
+                _videoOpen = true;
+                ShowCallChrome();
                 _session.Notify(_videoViaServer
-                    ? "Видеозвонок: через сервер (ГОСТ)."
-                    : "Видеозвонок: приглашение отправлено.");
+                    ? "Видеозвонок: через сервер (Кузнечик)."
+                    : "Камера включена.");
             }
             catch (Exception ex)
             {
@@ -191,6 +233,16 @@ namespace ChatClient.Cross
         {
             StopTone();
             _incoming.Hide();
+            if (_incomingVideo && !_inCall)
+            {
+                _incomingVideo = false;
+                _startCameraWhenVideoArrives = true;
+                _incoming.SetSubtitle("Входящий голосовой звонок…");
+                AcceptVideo();
+                return;
+            }
+
+            _incomingVideo = false;
             try
             {
                 await CallDevices.Shared.PrepareAudioAsync();
@@ -202,9 +254,14 @@ namespace ChatClient.Cross
                 await _session.SendCallAnswerAsync(true, _session.LocalAddress, _voicePort);
                 _inCall = true;
                 ShowCallChrome();
+                _stage.SetPeerRinging(false);
+                SetDevicesCallActive(true);
                 _voice.BeginLocalAudio();
                 _voice.SetMute(_muted);
+                _voice.SetVolume(1f);
                 _session.Notify("Звонок принят");
+                if (_startCameraWhenVideoArrives && _videoInvitePending && _videoKey != null && !_videoOpen)
+                    AcceptVideo();
             }
             catch (Exception ex)
             {
@@ -217,6 +274,16 @@ namespace ChatClient.Cross
         {
             StopTone();
             _incoming.Hide();
+            bool videoOnly = _incomingVideo && !_inCall;
+            _incomingVideo = false;
+            _incoming.SetSubtitle("Входящий голосовой звонок…");
+            if (videoOnly)
+            {
+                _videoInvitePending = false;
+                try { _session.SendVideoAccept(false, string.Empty, 0); } catch { }
+                return;
+            }
+
             try { await _session.SendCallAnswerAsync(false, string.Empty, 0); } catch { }
         }
 
@@ -225,14 +292,28 @@ namespace ChatClient.Cross
             if (_session.Phase != ChatPhase.InChat)
                 return;
 
+            // Уже в разговоре — повторный CallRequest (хаб+direct) игнорируем.
+            if (_inCall)
+                return;
+
+            bool video = port >= VideoCallMark;
+            if (video)
+                port -= VideoCallMark;
+
             _incomingIp = ip;
             _incomingPort = port;
+            _startCameraWhenVideoArrives = video;
+            _incoming.SetSubtitle(video ? "Входящий видеозвонок…" : "Входящий голосовой звонок…");
             _incoming.Show();
             PlayIncomingTone();
         }
 
         private void OnAnswered(bool accept, string ip, int port)
         {
+            // Всегда гасим гудок: ответ может прийти дважды (хаб и direct).
+            StopTone();
+            _stage.SetPeerRinging(false);
+
             if (!accept)
             {
                 _session.Notify("Собеседник отклонил звонок");
@@ -240,14 +321,24 @@ namespace ChatClient.Cross
                 return;
             }
 
+            bool alreadyLive = _inCall && _voice != null;
             _inCall = true;
-            StopTone();
+            _incoming.Hide();
             ShowCallChrome();
             ApplyVoiceKeys();
-            _voice?.SetRemote(ip, port);
+            if (!string.IsNullOrWhiteSpace(ip) && port > 0)
+                _voice?.SetRemote(ip, port);
+            SetDevicesCallActive(true);
             _voice?.BeginLocalAudio();
             _voice?.SetMute(_muted);
-            _session.Notify("Собеседник ответил");
+            _voice?.SetVolume(1f);
+            if (!alreadyLive)
+                _session.Notify("Собеседник ответил");
+            if (_cameraWhenConnected)
+            {
+                _cameraWhenConnected = false;
+                _ = BeginVideoSessionAsync();
+            }
         }
 
         private void OnVoiceKeys(byte[] blob, byte[] iv)
@@ -263,8 +354,10 @@ namespace ChatClient.Cross
             ApplyVoiceKeys();
             if (_inCall)
             {
+                SetDevicesCallActive(true);
                 _voice?.BeginLocalAudio();
                 _voice?.SetMute(_muted);
+                _voice?.SetVolume(1f);
             }
         }
 
@@ -280,8 +373,8 @@ namespace ChatClient.Cross
             _videoIv = iv;
             _videoMac = mac;
             ApplyVideoKeys();
-            if (_videoInvitePending && !_videoOn)
-                _ = AcceptVideoAsync();
+            if (_videoInvitePending && !_videoOpen)
+                PresentVideoInvite();
         }
 
         private void OnVideoInvite(string host, int port)
@@ -295,18 +388,31 @@ namespace ChatClient.Cross
                 return;
             }
 
-            _ = AcceptVideoAsync();
+            PresentVideoInvite();
         }
 
-        private async Task AcceptVideoAsync()
+        private void PresentVideoInvite()
         {
-            if (_videoOn || _videoAcceptStarted)
+            if (_inCall)
+            {
+                AcceptVideo();
+                return;
+            }
+
+            _incomingVideo = true;
+            _incoming.SetSubtitle("Входящий видеозвонок…");
+            _incoming.Show();
+            PlayIncomingTone();
+        }
+
+        private void AcceptVideo()
+        {
+            if (_videoOpen || _videoAcceptStarted)
                 return;
 
             _videoAcceptStarted = true;
             try
             {
-                await CallDevices.Shared.PrepareCameraAsync();
                 EnsureVideo();
                 string ip = string.Empty;
                 int port = 0;
@@ -321,22 +427,43 @@ namespace ChatClient.Cross
                 }
 
                 ApplyVideoKeys();
-                _video.Start();
-                _videoOn = true;
-                if (_inCall)
-                    ShowCallChrome();
-                else
-                    ShowVideoOnlyChrome();
+                _videoOpen = true;
+                bool startCamera = _startCameraWhenVideoArrives;
+                _startCameraWhenVideoArrives = false;
+                _videoOn = false;
+                ShowCallChrome();
                 _session.SendVideoAccept(true, ip, port);
+                if (_inCall || startCamera)
+                    SetDevicesCallActive(true);
+                if (startCamera)
+                    _ = StartAnswerCameraAsync();
                 _session.Notify(_videoViaServer
-                    ? "Видео: через сервер (Kuznechik + Streebog)."
-                    : "Видео: соединение P2P.");
+                    ? "Видео: через сервер (Кузнечик)."
+                    : "Видео: соединение P2P (Кузнечик).");
             }
             catch (Exception ex)
             {
                 _session.Notify("Видео: " + ex.Message);
                 try { _session.SendVideoAccept(false, string.Empty, 0); } catch { }
                 StopVideo(notify: false);
+            }
+        }
+
+        private async Task StartAnswerCameraAsync()
+        {
+            try
+            {
+                await CallDevices.Shared.PrepareCameraAsync();
+                if (_video == null)
+                    return;
+
+                _video.Start();
+                _videoOn = true;
+                ShowCallChrome();
+            }
+            catch (Exception ex)
+            {
+                _session.Notify("Видео: " + ex.Message);
             }
         }
 
@@ -379,10 +506,13 @@ namespace ChatClient.Cross
                 if (_muted)
                     return;
 
-                bool speaking = level > 0.05f;
+                bool speaking = level > 0.012f;
                 _stage.SetSpeaking(speaking);
-                _stage.SetMyStatus(level > 0.08f ? "Говорите…" : null, false);
+                if (!_muted)
+                    _stage.SetMyStatus(null, false);
             });
+            _voice.PeerVolumeChanged += level => Ui(() => _stage.SetPeerSpeaking(level > 0.012f));
+            _voice.PeerSelfMutedChanged += muted => Ui(() => _stage.SetPeerSelfMuted(muted));
         }
 
         private void EnsureVideo()
@@ -394,12 +524,19 @@ namespace ChatClient.Cross
             _video.LocalJpeg += jpeg => Ui(() =>
             {
                 _stage.SetLocalJpeg(jpeg);
-                _overlay.SetLocalJpeg(jpeg);
+                if (_overlay.IsVisible)
+                    _overlay.SetLocalJpeg(jpeg);
             });
             _video.RemoteJpeg += jpeg => Ui(() =>
             {
                 _stage.SetRemoteJpeg(jpeg);
-                _overlay.SetRemoteJpeg(jpeg);
+                if (_overlay.IsVisible)
+                    _overlay.SetRemoteJpeg(jpeg);
+            });
+            _video.RemoteCameraStopped += () => Ui(() =>
+            {
+                _stage.ClearRemote();
+                _overlay.ClearRemote();
             });
             _video.StatusChanged += text => Ui(() => _session.Notify(text));
         }
@@ -481,13 +618,14 @@ namespace ChatClient.Cross
             _video?.Dispose();
             _video = null;
             _videoOn = false;
+            _videoOpen = false;
             _videoViaServer = false;
             _videoInvitePending = false;
             _videoAcceptStarted = false;
             _videoKey = null;
             _videoIv = null;
             _videoMac = null;
-            _stage.SetCameraOn(false);
+            SetCameraButtons(false);
             _stage.ClearVideo();
             _overlay.Clear();
             _overlay.Collapse();
@@ -508,12 +646,21 @@ namespace ChatClient.Cross
             _voice?.HangUp();
             _voice?.Dispose();
             _voice = null;
+            _cameraWhenConnected = false;
+            _incomingVideo = false;
+            _startCameraWhenVideoArrives = false;
             _muted = false;
             _voiceKey = null;
             _voiceIv = null;
             _stage.SetMuted(false);
             _stage.SetMyStatus(null, false);
             _stage.Hide();
+            SetDevicesCallActive(false);
+        }
+
+        private static void SetDevicesCallActive(bool active)
+        {
+            try { CallDevices.Shared.SetCallActive(active); } catch { }
         }
 
         private void ShowCallChrome()
@@ -521,8 +668,8 @@ namespace ChatClient.Cross
             _overlay.Collapse();
             _stage.Show();
             _stage.SetMuted(_muted);
-            _stage.SetCameraOn(_videoOn);
             _overlay.SetMuted(_muted);
+            SetCameraButtons(_videoOn);
         }
 
         private void ShowVideoOnlyChrome()
@@ -530,6 +677,13 @@ namespace ChatClient.Cross
             _stage.Collapse();
             _overlay.Show();
             _overlay.SetMuted(_muted);
+            SetCameraButtons(_videoOn);
+        }
+
+        private void SetCameraButtons(bool on)
+        {
+            _stage.SetCameraOn(on);
+            _overlay.SetCameraOn(on);
         }
 
         private static void PlayOutgoingTone() =>

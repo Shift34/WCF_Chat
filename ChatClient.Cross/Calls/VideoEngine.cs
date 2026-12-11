@@ -7,9 +7,13 @@ namespace ChatClient.Cross
     public sealed class VideoEngine : IDisposable
     {
         private const byte Magic = 0x02;
+        private const byte FrameType = 0x01;
+        private const byte CameraOffType = 0x00;
         private const int HeaderSize = 22;
         private const int MaxPayload = 1100;
-        private const int MaxRelayJpeg = 180 * 1024;
+        private const int MaxRelayJpeg = 96 * 1024;
+        private const int SendIntervalMs = 33;
+        private const int UiIntervalMs = 33;
 
         private readonly ICallDevices _devices;
         private readonly object _cryptoLock = new object();
@@ -20,11 +24,18 @@ namespace ChatClient.Cross
         private volatile Action<byte[]> _relay;
         private GostVideoFrameCrypto _crypto;
         private long _sequence;
+        private long _remoteCutoff = -1;
+        private int _lastRemoteTicks;
+        private Timer _remoteIdle;
         private bool _active;
         private int _lastSendTicks;
+        private int _sendBusy;
+        private int _uiLocalTicks;
+        private int _uiRemoteTicks;
 
         public event Action<byte[]> LocalJpeg;
         public event Action<byte[]> RemoteJpeg;
+        public event Action RemoteCameraStopped;
         public event Action<string> StatusChanged;
 
         public VideoEngine(ICallDevices devices)
@@ -86,13 +97,16 @@ namespace ChatClient.Cross
 
             _active = true;
             _devices.StartCamera(OnCamera);
-            StatusChanged?.Invoke("Видео: камера включена (ГОСТ Kuznechik + Streebog)");
+            StatusChanged?.Invoke("Видео: камера включена (Кузнечик-CTR)");
         }
 
         public void Stop()
         {
+            bool wasSending = _active;
             _active = false;
             try { _devices.StopCamera(); } catch { }
+            if (wasSending)
+                SendCameraOff();
             lock (_assemblies)
                 _assemblies.Clear();
         }
@@ -100,6 +114,9 @@ namespace ChatClient.Cross
         public void Dispose()
         {
             Stop();
+            Timer idle = _remoteIdle;
+            _remoteIdle = null;
+            try { idle?.Dispose(); } catch { }
             CloseUdp();
             lock (_cryptoLock)
             {
@@ -113,16 +130,81 @@ namespace ChatClient.Cross
             if (!_active || jpeg == null || jpeg.Length == 0)
                 return;
 
-            if (unchecked(Environment.TickCount - _lastSendTicks) < 33)
+            if (unchecked(Environment.TickCount - _lastSendTicks) < SendIntervalMs)
+                return;
+
+            if (Interlocked.CompareExchange(ref _sendBusy, 1, 0) != 0)
                 return;
 
             _lastSendTicks = Environment.TickCount;
-            LocalJpeg?.Invoke(jpeg);
-            SendFrame(jpeg);
+            byte[] frame = jpeg;
+            if (unchecked(Environment.TickCount - _uiLocalTicks) >= UiIntervalMs)
+            {
+                _uiLocalTicks = Environment.TickCount;
+                LocalJpeg?.Invoke(frame);
+            }
+
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    if (_active)
+                        SendFrame(frame);
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _sendBusy, 0);
+                }
+            });
+        }
+
+        private void SendCameraOff()
+        {
+            Action<byte[]> relay = _relay;
+            if (relay == null && (_remote == null || _udp == null))
+                return;
+
+            long sequence = Interlocked.Increment(ref _sequence);
+            byte[] empty = Array.Empty<byte>();
+            byte[] mac;
+            lock (_cryptoLock)
+            {
+                if (_crypto == null)
+                    return;
+                mac = _crypto.ComputeMac(sequence, 0, 1, empty, 0, 0);
+            }
+
+            if (mac == null)
+                return;
+
+            byte[] packet = new byte[HeaderSize];
+            packet[0] = Magic;
+            packet[1] = CameraOffType;
+            Array.Copy(BitConverter.GetBytes(sequence), 0, packet, 2, 8);
+            Array.Copy(BitConverter.GetBytes((ushort)1), 0, packet, 12, 2);
+            Array.Copy(mac, 0, packet, 14, 8);
+
+            for (int i = 0; i < 3; i++)
+            {
+                if (relay != null)
+                {
+                    relay(packet);
+                    continue;
+                }
+
+                lock (_sendLock)
+                    _udp?.Send(packet, packet.Length, _remote);
+            }
         }
 
         private void SendFrame(byte[] jpeg)
         {
+            if (!_active)
+                return;
+
             Action<byte[]> relay = _relay;
             if (relay == null && (_remote == null || _udp == null))
                 return;
@@ -150,7 +232,7 @@ namespace ChatClient.Cross
 
                 byte[] packet = new byte[HeaderSize + length];
                 packet[0] = Magic;
-                packet[1] = 0x01;
+                packet[1] = FrameType;
                 Array.Copy(BitConverter.GetBytes(sequence), 0, packet, 2, 8);
                 Array.Copy(BitConverter.GetBytes((ushort)i), 0, packet, 10, 2);
                 Array.Copy(BitConverter.GetBytes((ushort)fragmentCount), 0, packet, 12, 2);
@@ -192,13 +274,25 @@ namespace ChatClient.Cross
 
         private void Process(byte[] packet)
         {
-            if (packet == null || packet.Length < HeaderSize || packet[0] != Magic || packet[1] != 0x01)
+            if (packet == null || packet.Length < HeaderSize || packet[0] != Magic)
+                return;
+
+            if (packet[1] == CameraOffType)
+            {
+                HandleCameraOff(packet);
+                return;
+            }
+
+            if (packet[1] != FrameType)
                 return;
 
             long sequence = BitConverter.ToInt64(packet, 2);
             int fragmentIndex = BitConverter.ToUInt16(packet, 10);
             int fragmentCount = BitConverter.ToUInt16(packet, 12);
             if (fragmentCount <= 0 || fragmentIndex >= fragmentCount)
+                return;
+
+            if (sequence <= _remoteCutoff)
                 return;
 
             int payloadLength = packet.Length - HeaderSize;
@@ -245,7 +339,62 @@ namespace ChatClient.Cross
                     return;
             }
 
+            NoteRemoteFrame();
+            if (unchecked(Environment.TickCount - _uiRemoteTicks) < UiIntervalMs)
+                return;
+
+            _uiRemoteTicks = Environment.TickCount;
             RemoteJpeg?.Invoke(frame);
+        }
+
+        private void HandleCameraOff(byte[] packet)
+        {
+            long sequence = BitConverter.ToInt64(packet, 2);
+            int fragmentIndex = BitConverter.ToUInt16(packet, 10);
+            int fragmentCount = BitConverter.ToUInt16(packet, 12);
+            if (fragmentCount != 1 || fragmentIndex != 0 || packet.Length != HeaderSize)
+                return;
+
+            byte[] mac = new byte[8];
+            Array.Copy(packet, 14, mac, 0, 8);
+            byte[] empty = Array.Empty<byte>();
+            lock (_cryptoLock)
+            {
+                if (_crypto == null || !_crypto.VerifyMac(sequence, 0, 1, empty, 0, 0, mac))
+                    return;
+                if (!_crypto.AcceptFrame(sequence))
+                    return;
+            }
+
+            if (sequence <= _remoteCutoff)
+                return;
+
+            _remoteCutoff = sequence;
+            _lastRemoteTicks = 0;
+            RemoteCameraStopped?.Invoke();
+        }
+
+        private void NoteRemoteFrame()
+        {
+            _lastRemoteTicks = Environment.TickCount;
+            if (_remoteIdle != null)
+                return;
+
+            var timer = new Timer(_ => CheckRemoteIdle(), null, 400, 400);
+            if (Interlocked.CompareExchange(ref _remoteIdle, timer, null) != null)
+                timer.Dispose();
+        }
+
+        private void CheckRemoteIdle()
+        {
+            int last = _lastRemoteTicks;
+            if (last == 0 || unchecked(Environment.TickCount - last) < 1200)
+                return;
+
+            if (Interlocked.CompareExchange(ref _lastRemoteTicks, 0, last) != last)
+                return;
+
+            RemoteCameraStopped?.Invoke();
         }
 
         private void CloseUdp()

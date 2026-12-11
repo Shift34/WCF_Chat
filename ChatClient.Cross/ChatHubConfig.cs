@@ -6,7 +6,7 @@ namespace ChatClient.Cross
     /// </summary>
     public static class ChatHubConfig
     {
-        public const string DefaultHubUrl = "http://72.56.85.36:8080/chat";
+        public const string DefaultHubUrl = "http://72.56.77.55:8080/chat";
 
         public static string Resolve()
         {

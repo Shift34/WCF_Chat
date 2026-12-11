@@ -48,6 +48,11 @@ namespace ChatClient
 
         private SimpleVoiceCall _voiceCall;
         private bool _isInCall;
+        private bool _callRinging;
+        private bool _cameraWhenConnected;
+        private bool _incomingVideo;
+        private bool _startCameraWhenVideoArrives;
+        private const int VideoCallMark = 100000;
         private bool _isMuted;
         private string _myIP;
         private int _voicePort;
@@ -75,6 +80,7 @@ namespace ChatClient
         private byte[] _videoMacKey;
         private int _videoPort;
         private bool _isVideoActive;
+        private bool _localCameraOn;
         private bool _videoViaServer;
         private bool _videoInvitePending;
         private bool _videoAcceptStarted;
@@ -111,6 +117,12 @@ namespace ChatClient
             InitializeComponent();
             DataContext = _viewModel;
             _viewModel.Messages.CollectionChanged += Messages_CollectionChanged;
+            _viewModel.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(MainViewModel.IsCallActive))
+                    UpdateCallRowLayout();
+            };
+            UpdateCallRowLayout();
 
             alice = ECDiffieHellman.Create(GostCurve.GetGost3410Curve());
             _publicKey = alice.PublicKey.ToByteArray();
@@ -118,7 +130,7 @@ namespace ChatClient
             _signature = IdentityStore.LoadOrCreate();
             _signPublicKey = _signature.GetPublicKey();
 
-            _hubUrl = ConfigurationManager.AppSettings["ChatHubUrl"] ?? "http://72.56.85.36:8080/chat";
+            _hubUrl = ConfigurationManager.AppSettings["ChatHubUrl"] ?? "http://72.56.77.55:8080/chat";
             client = new ChatHubClient(_hubUrl);
             client.GetConnectionAndPublicKey += GetConnectionAndPublicKey;
             client.CompareHMAC += CompareHMAC;
@@ -380,7 +392,7 @@ namespace ChatClient
                 DragMove();
         }
 
-        private void ButtonMinizime_Click(object sender, RoutedEventArgs e)
+        private void MinimizeButton_Click(object sender, RoutedEventArgs e)
         {
             WindowState = WindowState.Minimized;
         }
@@ -610,15 +622,27 @@ namespace ChatClient
         {
             _isPeerMuted = !_isPeerMuted;
             _voiceCall?.SetSpeakerVolume(_isPeerMuted ? 0 : _peerVolume);
-            PeerVoiceStatus.Text = _isPeerMuted ? "Заглушен" : "В голосовом чате";
-            PeerVoiceStatus.Foreground = new SolidColorBrush(_isPeerMuted
-                ? Color.FromRgb(237, 66, 69)
-                : Color.FromRgb(148, 155, 164));
+            if (_callRinging)
+                ShowPeerRinging();
+            else
+                ShowPeerJoined();
             UpdatePeerVolumePopupUi();
         }
 
         private async void CallButton_Click(object sender, RoutedEventArgs e)
         {
+            await StartOutgoingCallAsync(withCamera: false);
+        }
+
+        private async Task StartOutgoingCallAsync(bool withCamera)
+        {
+            if (_isInCall)
+            {
+                if (withCamera)
+                    await ToggleCameraAsync();
+                return;
+            }
+
             try
             {
                 await GenerateVoiceKeysAsync();
@@ -631,10 +655,14 @@ namespace ChatClient
                 _voicePort = _voiceCall.BindLocalPort(_voicePort);
                 _myIP = GetLocalIPAddress();
 
-                await SendCallRequestRouteAsync(_myIP, _voicePort);
+                int advertisedPort = _voicePort + (withCamera ? VideoCallMark : 0);
+                await SendCallRequestRouteAsync(_myIP, advertisedPort);
                 _isInCall = true;
+                _callRinging = true;
+                _cameraWhenConnected = withCamera;
+                ShowPeerRinging();
                 _callTones.PlayOutgoing();
-                _viewModel.AddSystemMessage("Звонок...");
+                _viewModel.AddSystemMessage(withCamera ? "Видеозвонок..." : "Звонок...");
             }
             catch (Exception ex)
             {
@@ -659,6 +687,51 @@ namespace ChatClient
             else
             {
                 SetMyVoiceStatus(null);
+            }
+        }
+
+        private void ShowPeerRinging()
+        {
+            PeerGlowBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(35, 165, 89));
+            PeerGlowBorder.Opacity = 0;
+            PeerParticipantTile.Background = new SolidColorBrush(Color.FromRgb(78, 80, 88));
+            PeerAvatarBorder.Background = new SolidColorBrush(Color.FromRgb(43, 45, 49));
+            PeerAvatarIcon.Foreground = new SolidColorBrush(Color.FromRgb(148, 155, 164));
+            RemoteVideoImage.Opacity = 0.35;
+            PeerVoiceStatus.Text = "Звоним…";
+            PeerVoiceStatus.Foreground = new SolidColorBrush(Color.FromRgb(148, 155, 164));
+            PeerVoiceStatus.Visibility = Visibility.Visible;
+        }
+
+        private void ShowPeerJoined()
+        {
+            PeerGlowBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(35, 165, 89));
+            PeerGlowBorder.Opacity = 0;
+            PeerParticipantTile.Background = new SolidColorBrush(Color.FromRgb(60, 74, 62));
+            PeerAvatarBorder.Background = new SolidColorBrush(Color.FromRgb(63, 65, 71));
+            PeerAvatarIcon.Foreground = new SolidColorBrush(Color.FromRgb(219, 222, 225));
+            RemoteVideoImage.Opacity = 1;
+            PeerVoiceStatus.Text = _isPeerMuted ? "Заглушен" : string.Empty;
+            PeerVoiceStatus.Foreground = new SolidColorBrush(Color.FromRgb(237, 66, 69));
+            PeerVoiceStatus.Visibility = _isPeerMuted ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private void UpdateCallRowLayout()
+        {
+            if (CallRow == null || ChatRow == null)
+                return;
+
+            // Фиксированная высота сцены звонка — не растёт при увеличении окна.
+            const double callStageHeight = 410;
+            if (_viewModel.IsCallActive)
+            {
+                CallRow.Height = new GridLength(callStageHeight);
+                ChatRow.Height = new GridLength(1, GridUnitType.Star);
+            }
+            else
+            {
+                CallRow.Height = new GridLength(0);
+                ChatRow.Height = new GridLength(1, GridUnitType.Star);
             }
         }
 
@@ -703,8 +776,8 @@ namespace ChatClient
             var active = new SolidColorBrush(Color.FromRgb(35, 165, 89));
 
             CallStageCameraButton.Content = "\uE714";
-            CallStageCameraButton.Background = _isVideoActive ? active : normal;
-            CallStageCameraButton.ToolTip = _isVideoActive ? "Выключить камеру" : "Включить камеру";
+            CallStageCameraButton.Background = _localCameraOn ? active : normal;
+            CallStageCameraButton.ToolTip = _localCameraOn ? "Выключить камеру" : "Включить камеру";
         }
 
         private async void CallStageCameraButton_Click(object sender, RoutedEventArgs e)
@@ -714,9 +787,21 @@ namespace ChatClient
 
         private async Task ToggleCameraAsync()
         {
-            if (_isVideoActive)
+            if (_localCameraOn)
             {
-                EndVideoInternal(showMessage: true);
+                _videoCall?.StopCapture();
+                _localCameraOn = false;
+                ClearLocalPreview();
+                ApplyCameraButtonVisuals();
+                _viewModel.AddSystemMessage("Камера выключена.");
+                return;
+            }
+
+            if (_isVideoActive && _videoCall != null)
+            {
+                _videoCall.Start();
+                _localCameraOn = true;
+                ApplyCameraButtonVisuals();
                 return;
             }
 
@@ -737,15 +822,18 @@ namespace ChatClient
 
         private async void EndCallButton_Click(object sender, RoutedEventArgs e)
         {
-            if (!_isInCall)
+            if (!_isInCall && !_isVideoActive)
                 return;
 
-            try
+            if (_isInCall)
             {
-                await SendCallEndRouteAsync();
-            }
-            catch
-            {
+                try
+                {
+                    await SendCallEndRouteAsync();
+                }
+                catch
+                {
+                }
             }
 
             EndCall();
@@ -772,8 +860,20 @@ namespace ChatClient
 
         public void IncomingCall(int fromUserId, string callerIP, int callerPort)
         {
+            if (_isInCall)
+                return;
+
+            bool video = callerPort >= VideoCallMark;
+            if (video)
+                callerPort -= VideoCallMark;
+
             _incomingCallerIP = callerIP;
             _incomingCallerPort = callerPort;
+            _incomingVideo = false;
+            _startCameraWhenVideoArrives = video;
+            IncomingCallSubtitleText.Text = video
+                ? "Входящий видеозвонок…"
+                : "Входящий голосовой звонок…";
             _viewModel.IsIncomingCallVisible = true;
             _callTones.PlayIncoming();
         }
@@ -782,6 +882,16 @@ namespace ChatClient
         {
             _viewModel.IsIncomingCallVisible = false;
             _callTones.Stop();
+            if (_incomingVideo && !_isInCall && string.IsNullOrEmpty(_incomingCallerIP))
+            {
+                _incomingVideo = false;
+                _startCameraWhenVideoArrives = true;
+                IncomingCallSubtitleText.Text = "Входящий голосовой звонок…";
+                _ = AcceptVideoInviteAsync();
+                return;
+            }
+
+            _incomingVideo = false;
             _viewModel.ShowActiveCall();
             ApplyCameraButtonVisuals();
 
@@ -795,8 +905,12 @@ namespace ChatClient
             {
                 await SendCallAnswerRouteAsync(true, _myIP, _voicePort);
                 _isInCall = true;
+                _callRinging = false;
+                ShowPeerJoined();
                 _voiceCall.BeginLocalAudio();
                 _viewModel.AddSystemMessage("Звонок принят");
+                if (_videoInvitePending && _videoSessionKey != null)
+                    _ = AcceptVideoInviteAsync();
             }
             catch (Exception ex)
             {
@@ -809,9 +923,18 @@ namespace ChatClient
         {
             _viewModel.IsIncomingCallVisible = false;
             _callTones.Stop();
+            bool videoOnly = _incomingVideo && string.IsNullOrEmpty(_incomingCallerIP);
+            _incomingVideo = false;
+            IncomingCallSubtitleText.Text = "Входящий голосовой звонок…";
             try
             {
-                await SendCallAnswerRouteAsync(false, "", 0);
+                if (videoOnly)
+                {
+                    _videoInvitePending = false;
+                    SendVideoAcceptRoute(false, string.Empty, 0);
+                }
+                else
+                    await SendCallAnswerRouteAsync(false, "", 0);
             }
             catch
             {
@@ -820,14 +943,26 @@ namespace ChatClient
 
         public void CallAnswered(int fromUserId, bool accept, string answererIP, int answererPort)
         {
+            _callTones.Stop();
+            _callRinging = false;
+            _viewModel.IsIncomingCallVisible = false;
+
             if (accept)
             {
-                _callTones.Stop();
+                bool alreadyLive = _isInCall && _voiceCall != null;
                 _isInCall = true;
+                ShowPeerJoined();
                 ApplyVoiceKeysIfReady();
-                _voiceCall?.SetRemote(answererIP, answererPort);
+                if (!string.IsNullOrWhiteSpace(answererIP) && answererPort > 0)
+                    _voiceCall?.SetRemote(answererIP, answererPort);
                 _voiceCall?.BeginLocalAudio();
-                _viewModel.AddSystemMessage("Собеседник ответил");
+                if (!alreadyLive)
+                    _viewModel.AddSystemMessage("Собеседник ответил");
+                if (_cameraWhenConnected)
+                {
+                    _cameraWhenConnected = false;
+                    _ = StartVideoInviteAsync();
+                }
                 return;
             }
 
@@ -851,6 +986,10 @@ namespace ChatClient
             _voiceCall?.Dispose();
             _voiceCall = null;
             _isInCall = false;
+            _callRinging = false;
+            _cameraWhenConnected = false;
+            _incomingVideo = false;
+            _startCameraWhenVideoArrives = false;
             _isMuted = false;
             _isPeerMuted = false;
             _viewModel.IsIncomingCallVisible = false;
@@ -859,10 +998,9 @@ namespace ChatClient
             ApplyMuteButtonVisuals();
             ApplyCameraButtonVisuals();
             MyGlowBorder.Opacity = 0;
-            PeerGlowBorder.Opacity = 0;
+            PeerSelfMutedBadge.Visibility = Visibility.Collapsed;
+            ShowPeerJoined();
             SetMyVoiceStatus(null);
-            PeerVoiceStatus.Text = "В голосовом чате";
-            PeerVoiceStatus.Foreground = new SolidColorBrush(Color.FromRgb(148, 155, 164));
             UpdateVideoTilePresentation();
 
             if (_voiceSessionKey != null)
@@ -1223,46 +1361,55 @@ namespace ChatClient
             }
         }
 
-        private Task SendCallRequestRouteAsync(string callerIp, int callerPort)
+        private async Task SendCallRequestRouteAsync(string callerIp, int callerPort)
         {
-            if (_directPeer?.IsConnected == true)
-            {
-                _directPeer.SendCallRequest(callerIp, callerPort);
-                return Task.CompletedTask;
-            }
-
-            if (CanTalkToServer)
-                return client.SendCallRequestAsync(ID, callerIp, callerPort);
-
-            return Task.CompletedTask;
+            await SendCallSignalAsync(
+                () => _directPeer.SendCallRequest(callerIp, callerPort),
+                () => client.SendCallRequestAsync(ID, callerIp, callerPort));
         }
 
-        private Task SendCallAnswerRouteAsync(bool accept, string answererIp, int answererPort)
+        private async Task SendCallAnswerRouteAsync(bool accept, string answererIp, int answererPort)
         {
-            if (_directPeer?.IsConnected == true)
-            {
-                _directPeer.SendCallAnswer(accept, answererIp, answererPort);
-                return Task.CompletedTask;
-            }
-
-            if (CanTalkToServer)
-                return client.SendCallAnswerAsync(ID, accept, answererIp, answererPort);
-
-            return Task.CompletedTask;
+            await SendCallSignalAsync(
+                () => _directPeer.SendCallAnswer(accept, answererIp, answererPort),
+                () => client.SendCallAnswerAsync(ID, accept, answererIp, answererPort));
         }
 
-        private Task SendCallEndRouteAsync()
+        private async Task SendCallEndRouteAsync()
         {
-            if (_directPeer?.IsConnected == true)
+            await SendCallSignalAsync(
+                () => _directPeer.SendCallEnd(),
+                () => client.SendCallEndAsync(ID));
+        }
+
+        private async Task SendCallSignalAsync(Action directSend, Func<Task> hubSend)
+        {
+            Exception hubError = null;
+            if (CanTalkToServer)
             {
-                _directPeer.SendCallEnd();
-                return Task.CompletedTask;
+                try
+                {
+                    await hubSend();
+                }
+                catch (Exception ex)
+                {
+                    hubError = ex;
+                }
             }
 
-            if (CanTalkToServer)
-                return client.SendCallEndAsync(ID);
+            if (_directPeer?.IsConnected == true)
+            {
+                try
+                {
+                    directSend();
+                }
+                catch
+                {
+                }
+            }
 
-            return Task.CompletedTask;
+            if (hubError != null && _directPeer?.IsConnected != true)
+                throw hubError;
         }
 
         private Task SendVoiceKeysRouteAsync(byte[] sessionKey, byte[] iv)
@@ -1281,7 +1428,7 @@ namespace ChatClient
 
         private async void VideoButton_Click(object sender, RoutedEventArgs e)
         {
-            await ToggleCameraAsync();
+            await StartOutgoingCallAsync(withCamera: true);
         }
 
         private void EndVideoButton_Click(object sender, RoutedEventArgs e)
@@ -1313,7 +1460,10 @@ namespace ChatClient
                 ApplyVideoSessionKeys();
                 _videoCall.Start();
                 _isVideoActive = true;
+                _localCameraOn = true;
                 ShowVideoOverlay(true);
+                if (!_viewModel.IsCallActive)
+                    _viewModel.ShowActiveCall();
                 ApplyCameraButtonVisuals();
                 NotifyTransportStatus(_videoViaServer
                     ? "Видеозвонок: через сервер (ГОСТ)."
@@ -1340,7 +1490,7 @@ namespace ChatClient
             ApplyVideoSessionKeys();
 
             if (_videoInvitePending && !_isVideoActive)
-                _ = AcceptVideoInviteAsync();
+                PresentIncomingVideo();
         }
 
         private void OnDirectVideoInvite(string host, int port)
@@ -1355,7 +1505,25 @@ namespace ChatClient
                 return;
             }
 
-            _ = AcceptVideoInviteAsync();
+            PresentIncomingVideo();
+        }
+
+        private void PresentIncomingVideo()
+        {
+            if (_isInCall || _viewModel.IsCallActive)
+            {
+                _ = AcceptVideoInviteAsync();
+                return;
+            }
+
+            if (_viewModel.IsIncomingCallVisible)
+                return;
+
+            _incomingVideo = true;
+            _incomingCallerIP = null;
+            IncomingCallSubtitleText.Text = "Входящий видеозвонок…";
+            _viewModel.IsIncomingCallVisible = true;
+            _callTones.PlayIncoming();
         }
 
         private async Task AcceptVideoInviteAsync()
@@ -1380,15 +1548,18 @@ namespace ChatClient
                 }
 
                 ApplyVideoSessionKeys();
-                _videoCall.Start();
                 _isVideoActive = true;
+                _localCameraOn = _startCameraWhenVideoArrives;
+                _startCameraWhenVideoArrives = false;
+                if (_localCameraOn)
+                    _videoCall.Start();
                 ShowVideoOverlay(true);
                 ApplyCameraButtonVisuals();
 
                 SendVideoAcceptRoute(true, ip, port);
                 NotifyTransportStatus(_videoViaServer
-                    ? "Видео: через сервер (Kuznechik + Streebog)."
-                    : "Видео: соединение P2P (Kuznechik + Streebog).");
+                    ? "Видео: через сервер (Кузнечик)."
+                    : "Видео: соединение P2P (Кузнечик).");
             }
             catch (Exception ex)
             {
@@ -1437,7 +1608,16 @@ namespace ChatClient
                 Dispatcher.BeginInvoke(new Action(() => ApplyLocalVideoFrame(src)));
             _videoCall.RemoteFrameReceived += src =>
                 Dispatcher.BeginInvoke(new Action(() => ApplyRemoteVideoFrame(src)));
+            _videoCall.RemoteCameraStopped += () =>
+                Dispatcher.BeginInvoke(new Action(ClearRemotePreview));
             _videoCall.StatusChanged += NotifyTransportStatus;
+        }
+
+        private void ClearLocalPreview()
+        {
+            LocalVideoImage.Source = null;
+            OverlayLocalVideoImage.Source = null;
+            UpdateVideoTilePresentation();
         }
 
         private void ApplyLocalVideoFrame(ImageSource source)
@@ -1451,24 +1631,37 @@ namespace ChatClient
         {
             RemoteVideoImage.Source = source;
             OverlayRemoteVideoImage.Source = source;
+            OverlayRemoteVideoImage.Visibility = Visibility.Visible;
+            OverlayRemoteAvatar.Visibility = Visibility.Collapsed;
+            UpdateVideoTilePresentation();
+        }
+
+        private void ClearRemotePreview()
+        {
+            RemoteVideoImage.Source = null;
+            OverlayRemoteVideoImage.Source = null;
+            OverlayRemoteVideoImage.Visibility = Visibility.Collapsed;
+            OverlayRemoteAvatar.Visibility = Visibility.Visible;
             UpdateVideoTilePresentation();
         }
 
         private void UpdateVideoTilePresentation()
         {
             bool showTiles = _isVideoActive && _viewModel.IsCallActive;
-            var visible = showTiles ? Visibility.Visible : Visibility.Collapsed;
-            var hidden = showTiles ? Visibility.Collapsed : Visibility.Visible;
 
-            LocalVideoImage.Visibility = LocalVideoImage.Source != null && showTiles
+            LocalVideoImage.Visibility = _localCameraOn && LocalVideoImage.Source != null && showTiles
                 ? Visibility.Visible
                 : Visibility.Collapsed;
             RemoteVideoImage.Visibility = RemoteVideoImage.Source != null && showTiles
                 ? Visibility.Visible
                 : Visibility.Collapsed;
 
-            MyAvatarBorder.Visibility = LocalVideoImage.Visibility == Visibility.Visible ? hidden : visible;
-            PeerAvatarBorder.Visibility = RemoteVideoImage.Visibility == Visibility.Visible ? hidden : visible;
+            MyAvatarBorder.Visibility = LocalVideoImage.Visibility == Visibility.Visible
+                ? Visibility.Collapsed
+                : Visibility.Visible;
+            PeerAvatarBorder.Visibility = RemoteVideoImage.Visibility == Visibility.Visible
+                ? Visibility.Collapsed
+                : Visibility.Visible;
         }
 
         private void ApplyVideoSessionKeys()
@@ -1481,21 +1674,17 @@ namespace ChatClient
 
         private void ShowVideoOverlay(bool visible)
         {
-            if (_viewModel.IsCallActive)
-            {
-                VideoOverlay.Visibility = Visibility.Collapsed;
-                UpdateVideoTilePresentation();
-                ApplyCameraButtonVisuals();
-                return;
-            }
-
-            VideoOverlay.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            VideoOverlay.Visibility = Visibility.Collapsed;
+            if (visible && !_viewModel.IsCallActive)
+                _viewModel.ShowActiveCall();
             if (!visible)
             {
                 LocalVideoImage.Source = null;
                 RemoteVideoImage.Source = null;
                 OverlayLocalVideoImage.Source = null;
                 OverlayRemoteVideoImage.Source = null;
+                OverlayRemoteVideoImage.Visibility = Visibility.Collapsed;
+                OverlayRemoteAvatar.Visibility = Visibility.Visible;
             }
 
             UpdateVideoTilePresentation();
@@ -1508,6 +1697,7 @@ namespace ChatClient
             _videoCall?.Dispose();
             _videoCall = null;
             _isVideoActive = false;
+            _localCameraOn = false;
             _videoViaServer = false;
             _videoInvitePending = false;
             _videoAcceptStarted = false;
@@ -1870,11 +2060,26 @@ namespace ChatClient
             {
                 Dispatcher.BeginInvoke(new Action(() =>
                 {
-                    MyGlowBorder.Opacity = level > 0.05f && !_isMuted ? 1 : 0;
-                    if (level > 0.08f && !_isMuted)
-                        SetMyVoiceStatus("Говорите…");
-                    else if (!_isMuted)
+                    MyGlowBorder.Opacity = level > 0.012f && !_isMuted ? 1 : 0;
+                    if (!_isMuted)
                         SetMyVoiceStatus(null);
+                }));
+            };
+            call.OnPeerVolumeChanged += level =>
+            {
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (_callRinging)
+                        return;
+
+                    PeerGlowBorder.Opacity = level > 0.012f ? 1 : 0;
+                }));
+            };
+            call.PeerSelfMutedChanged += muted =>
+            {
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    PeerSelfMutedBadge.Visibility = muted ? Visibility.Visible : Visibility.Collapsed;
                 }));
             };
             return call;

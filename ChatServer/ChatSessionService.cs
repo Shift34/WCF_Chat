@@ -391,10 +391,6 @@ namespace ChatServer
                 if (user == null || user.ID1 == -1)
                     return;
 
-                bool videoTunnel = voiceData != null && voiceData.Length >= 2 && voiceData[0] == 0x71;
-                if (user.DirectP2PActive && !videoTunnel)
-                    return;
-
                 peer = FindUser(user.ID1);
             }
 

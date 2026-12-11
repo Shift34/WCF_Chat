@@ -4,14 +4,14 @@ using System;
 namespace ChatClient
 {
     /// <summary>
-    /// Кадры видео: Kuznechik-CTR и HMAC по Р 50.1.113.
+    /// Кадры видео: Kuznechik-CTR и облегчённая имитовставка на Кузнечике.
     /// Имитовставка покрывает номер кадра, индекс фрагмента, число фрагментов и шифртекст.
     /// </summary>
     public sealed class GostVideoFrameCrypto : IDisposable
     {
         private readonly KuznechikStreaming _stream;
         private readonly ReplayWindow _frames = new ReplayWindow();
-        private readonly byte[] _macKey;
+        private readonly KuznechikMediaMac _mac;
 
         public GostVideoFrameCrypto(byte[] sessionKey, byte[] iv, byte[] macKey)
         {
@@ -20,10 +20,9 @@ namespace ChatClient
             if (iv == null || iv.Length != 16)
                 throw new ArgumentException("IV должен быть 16 байт.", nameof(iv));
             if (macKey == null || macKey.Length != 32)
-                throw new ArgumentException("Ключ Streebog должен быть 32 байта.", nameof(macKey));
+                throw new ArgumentException("Ключ имитовставки должен быть 32 байта.", nameof(macKey));
 
-            _macKey = new byte[32];
-            Array.Copy(macKey, _macKey, 32);
+            _mac = new KuznechikMediaMac(macKey);
             _stream = new KuznechikStreaming(sessionKey);
             _stream.InitSession(iv);
         }
@@ -60,10 +59,7 @@ namespace ChatClient
             Array.Copy(BitConverter.GetBytes((ushort)fragmentCount), 0, input, 12, 2);
             Array.Copy(payload, offset, input, 14, length);
 
-            byte[] hmac = GostR501113.Hmac256(_macKey, input);
-            var tag = new byte[8];
-            Array.Copy(hmac, 0, tag, 0, 8);
-            return tag;
+            return _mac.Compute(input, 0, input.Length, 8);
         }
 
         public bool VerifyMac(long sequence, int fragmentIndex, int fragmentCount, byte[] payload, int offset, int length, byte[] tag)
@@ -78,6 +74,7 @@ namespace ChatClient
         public void Dispose()
         {
             _stream?.Dispose();
+            _mac?.Dispose();
         }
     }
 }

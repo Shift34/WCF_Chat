@@ -14,10 +14,19 @@ namespace ChatClient.Cross.Desktop
         private Thread _cameraThread;
         private CancellationTokenSource _cameraCts;
         private int _lastCameraTicks;
+        private int _encodeBusy;
         private WaveOutEvent _tone;
         private readonly object _toneLock = new object();
+        private const int VideoIntervalMs = 33; // ~30 к/с — иначе Android захлёбывается на приёме
+        private const int JpegQuality = 72;
+        private const int FrameWidth = 480;
+        private const int FrameHeight = 360;
 
         public event Action<string> StatusChanged;
+
+        public void SetCallActive(bool active)
+        {
+        }
 
         public Task PrepareAudioAsync()
         {
@@ -44,7 +53,7 @@ namespace ChatClient.Cross.Desktop
             {
                 WaveFormat = format,
                 BufferMilliseconds = 20,
-                NumberOfBuffers = 4
+                NumberOfBuffers = 3
             };
             _microphone.DataAvailable += (_, e) =>
             {
@@ -68,12 +77,12 @@ namespace ChatClient.Cross.Desktop
             _playback = new BufferedWaveProvider(format)
             {
                 DiscardOnBufferOverflow = true,
-                ReadFully = false,
+                ReadFully = true,
                 BufferLength = 16000 * 2 / 1000 * 240
             };
             _speaker = new WaveOutEvent
             {
-                DesiredLatency = 60,
+                DesiredLatency = 80,
                 NumberOfBuffers = 3
             };
             _speaker.Init(_playback);
@@ -112,6 +121,10 @@ namespace ChatClient.Cross.Desktop
         public void ClearPlayback()
         {
             try { _playback?.ClearBuffer(); } catch { }
+        }
+
+        public void SwitchCamera()
+        {
         }
 
         public void StartCamera(Action<byte[]> onJpeg)
@@ -174,10 +187,9 @@ namespace ChatClient.Cross.Desktop
                     return;
                 }
 
-                capture.Set(VideoCaptureProperties.FrameWidth, 640);
-                capture.Set(VideoCaptureProperties.FrameHeight, 480);
+                capture.Set(VideoCaptureProperties.FrameWidth, FrameWidth);
+                capture.Set(VideoCaptureProperties.FrameHeight, FrameHeight);
                 using var frame = new Mat();
-                using var scaled = new Mat();
                 while (!token.IsCancellationRequested)
                 {
                     if (!capture.Read(frame) || frame.Empty())
@@ -186,13 +198,47 @@ namespace ChatClient.Cross.Desktop
                         continue;
                     }
 
-                    if (unchecked(Environment.TickCount - _lastCameraTicks) < 33)
+                    if (unchecked(Environment.TickCount - _lastCameraTicks) < VideoIntervalMs)
                         continue;
 
+                    // Не копим очередь: если прошлый кадр ещё кодируется — пропускаем этот.
+                    if (Interlocked.CompareExchange(ref _encodeBusy, 1, 0) != 0)
+                        continue;
+
+                    Mat snapshot;
+                    try
+                    {
+                        snapshot = frame.Clone();
+                    }
+                    catch
+                    {
+                        Interlocked.Exchange(ref _encodeBusy, 0);
+                        continue;
+                    }
+
                     _lastCameraTicks = Environment.TickCount;
-                    Cv2.Resize(frame, scaled, new OpenCvSharp.Size(640, 480));
-                    if (Cv2.ImEncode(".jpg", scaled, out byte[] jpeg, new[] { (int)ImwriteFlags.JpegQuality, 80 }))
-                        _onJpeg?.Invoke(jpeg);
+                    Action<byte[]> sink = _onJpeg;
+                    ThreadPool.QueueUserWorkItem(_ =>
+                    {
+                        try
+                        {
+                            using (snapshot)
+                            using (var scaled = new Mat())
+                            {
+                                Cv2.Resize(snapshot, scaled, new OpenCvSharp.Size(FrameWidth, FrameHeight));
+                                if (Cv2.ImEncode(".jpg", scaled, out byte[] jpeg, new[] { (int)ImwriteFlags.JpegQuality, JpegQuality }))
+                                    sink?.Invoke(jpeg);
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            StatusChanged?.Invoke("Видео: ошибка камеры — " + ex.Message);
+                        }
+                        finally
+                        {
+                            Interlocked.Exchange(ref _encodeBusy, 0);
+                        }
+                    });
                 }
             }
             catch (Exception ex)

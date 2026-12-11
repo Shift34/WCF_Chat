@@ -13,7 +13,7 @@ namespace ChatClient
     {
         private const int SampleRate = 16000;
         private const int BytesPerMillisecond = SampleRate * 2 / 1000;
-        private const int MaxBufferMs = 120;
+        private const int MaxBufferMs = 180;
         private const int PrerollMs = 40;
 
         private UdpClient _udpClient;
@@ -34,8 +34,11 @@ namespace ChatClient
         private long _packetCounter;
         private long _lastPlayedPacket = -1;
         private int _volumeTick;
+        private int _peerVolumeTick;
+        private bool _peerSelfMuted;
         private int _lastUdpReceiveTicks;
         private bool _udpPathAnnounced;
+        private readonly object _playLock = new object();
         private bool _sameMachine;
         private readonly object _cryptoLock = new object();
         private readonly VoiceCleanup _cleanup = new VoiceCleanup();
@@ -43,6 +46,8 @@ namespace ChatClient
 
         public event Action<string> OnStatusChanged;
         public event Action<float> OnVolumeChanged;
+        public event Action<float> OnPeerVolumeChanged;
+        public event Action<bool> PeerSelfMutedChanged;
 
         public SimpleVoiceCall(ChatHubClient serviceClient, int userId)
         {
@@ -55,20 +60,20 @@ namespace ChatClient
             {
                 WaveFormat = format,
                 BufferMilliseconds = 20,
-                NumberOfBuffers = 4
+                NumberOfBuffers = 3
             };
             _microphone.DataAvailable += OnMicrophoneData;
 
             _waveProvider = new BufferedWaveProvider(format)
             {
                 DiscardOnBufferOverflow = true,
-                ReadFully = false,
+                ReadFully = true,
                 BufferLength = MaxBufferMs * BytesPerMillisecond * 2
             };
 
             var waveOut = new WaveOutEvent
             {
-                DesiredLatency = 60,
+                DesiredLatency = 80,
                 NumberOfBuffers = 3
             };
             waveOut.Init(_waveProvider);
@@ -161,11 +166,6 @@ namespace ChatClient
 
         public void ReceiveVoice(byte[] data)
         {
-            if (_udpPathAnnounced)
-                return;
-            if (unchecked(Environment.TickCount - _lastUdpReceiveTicks) < 400)
-                return;
-
             PlayPacket(data);
         }
 
@@ -230,13 +230,6 @@ namespace ChatClient
             if (!_isActive || e.BytesRecorded <= 0 || (e.BytesRecorded & 1) != 0)
                 return;
 
-            if (_captureMuted)
-            {
-                if ((_volumeTick++ & 3) == 0)
-                    OnVolumeChanged?.Invoke(0);
-                return;
-            }
-
             try
             {
                 if (_encryptionEnabled && _sendCrypto == null)
@@ -245,18 +238,26 @@ namespace ChatClient
                 if (e.BytesRecorded > _captureCopy.Length)
                     return;
 
-                Array.Copy(e.Buffer, 0, _captureCopy, 0, e.BytesRecorded);
-                _cleanup.ProcessCapture(_captureCopy, e.BytesRecorded, _sameMachine);
-
-                if ((_volumeTick++ & 3) == 0)
-                    ReportVolume(_captureCopy, e.BytesRecorded);
+                if (_captureMuted)
+                {
+                    Array.Clear(_captureCopy, 0, e.BytesRecorded);
+                    if ((_volumeTick++ & 1) == 0)
+                        OnVolumeChanged?.Invoke(0);
+                }
+                else
+                {
+                    Array.Copy(e.Buffer, 0, _captureCopy, 0, e.BytesRecorded);
+                    _cleanup.ProcessCapture(_captureCopy, e.BytesRecorded, _sameMachine);
+                    if ((_volumeTick++ & 1) == 0)
+                        ReportVolume(_captureCopy, e.BytesRecorded);
+                }
 
                 long packetNumber = Interlocked.Increment(ref _packetCounter) - 1;
                 bool encrypt = _encryptionEnabled && _sendCrypto != null;
                 int tagSize = encrypt ? MediaAuthenticator.TagSize : 0;
                 byte[] packet = new byte[e.BytesRecorded + 10 + tagSize];
                 packet[0] = 0x01;
-                packet[1] = (byte)(encrypt ? MediaAuthenticator.VoiceAuthenticated : 0x00);
+                packet[1] = (byte)((encrypt ? MediaAuthenticator.VoiceAuthenticated : 0x00) | (_captureMuted ? 1 : 0));
                 Array.Copy(BitConverter.GetBytes(packetNumber), 0, packet, 2, 8);
                 Array.Copy(_captureCopy, 0, packet, 10, e.BytesRecorded);
 
@@ -276,8 +277,7 @@ namespace ChatClient
                 if (_udpClient != null && _remoteEndPoint != null)
                     _udpClient.Send(packet, packet.Length, _remoteEndPoint);
 
-                if (!_udpPathAnnounced)
-                    _serviceClient?.RelayVoice(_userId, packet);
+                _serviceClient?.RelayVoice(_userId, packet);
             }
             catch (Exception ex)
             {
@@ -285,7 +285,21 @@ namespace ChatClient
             }
         }
 
+        private void NotePeerSelfMuted(bool muted)
+        {
+            if (_peerSelfMuted == muted)
+                return;
+
+            _peerSelfMuted = muted;
+            PeerSelfMutedChanged?.Invoke(muted);
+        }
+
         private void ReportVolume(byte[] buffer, int length)
+        {
+            OnVolumeChanged?.Invoke(Peak(buffer, length));
+        }
+
+        private static float Peak(byte[] buffer, int length)
         {
             float maxLevel = 0;
             for (int i = 0; i + 1 < length; i += 32)
@@ -294,7 +308,8 @@ namespace ChatClient
                 if (level > maxLevel)
                     maxLevel = level;
             }
-            OnVolumeChanged?.Invoke(maxLevel);
+
+            return maxLevel;
         }
 
         private async Task ReceiveUdpAsync()
@@ -344,7 +359,7 @@ namespace ChatClient
 
             try
             {
-                bool encrypted = packet[1] == MediaAuthenticator.VoiceAuthenticated;
+                bool encrypted = (packet[1] & MediaAuthenticator.VoiceAuthenticated) != 0;
                 if (_encryptionEnabled != encrypted)
                     return;
 
@@ -366,6 +381,8 @@ namespace ChatClient
                         return;
                 }
 
+                lock (_playLock)
+                {
                 if (packetNumber <= _lastPlayedPacket)
                     return;
 
@@ -386,15 +403,18 @@ namespace ChatClient
                     FillGap(packetNumber - _lastPlayedPacket - 1, payloadLength);
 
                 _lastPlayedPacket = packetNumber;
+                NotePeerSelfMuted((packet[1] & 1) != 0);
 
                 _cleanup.ProcessPlayback(audio, audio.Length, _sameMachine);
+                if ((_peerVolumeTick++ & 1) == 0)
+                    OnPeerVolumeChanged?.Invoke(Peak(audio, audio.Length));
 
-                int buffered = _waveProvider.BufferedBytes;
-                if (buffered > MaxBufferMs * BytesPerMillisecond)
-                    return;
+                if (_waveProvider.BufferedBytes > MaxBufferMs * BytesPerMillisecond)
+                    _waveProvider.ClearBuffer();
 
                 _waveProvider.AddSamples(audio, 0, audio.Length);
                 StartPlaybackIfReady();
+                }
             }
             catch (Exception ex)
             {
@@ -423,13 +443,14 @@ namespace ChatClient
 
         private void StartPlaybackIfReady()
         {
-            if (_playbackStarted || _speaker == null)
+            if (_speaker == null || _waveProvider == null)
                 return;
 
-            if (_waveProvider.BufferedBytes < PrerollMs * BytesPerMillisecond)
+            if (!_playbackStarted && _waveProvider.BufferedBytes < PrerollMs * BytesPerMillisecond)
                 return;
 
-            _speaker.Play();
+            if (_speaker.PlaybackState != PlaybackState.Playing)
+                _speaker.Play();
             _playbackStarted = true;
         }
 
@@ -533,10 +554,6 @@ namespace ChatClient
                 if (a > peak)
                     peak = a;
 
-                float target = _open ? 1f : 0f;
-                float speed = target > _gain ? GainAttack : GainRelease;
-                _gain += (target - _gain) * speed;
-                y *= _gain;
                 y = SoftLimit(y);
                 WriteSample(buffer, i, y);
             }

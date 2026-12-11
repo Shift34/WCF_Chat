@@ -8,7 +8,7 @@
         mc:Ignorable="d"
         d:DataContext="{d:DesignInstance viewmodel:MainViewModel, IsDesignTimeCreatable=True}"
         Height="700" Width="980"
-        MinHeight="560" MinWidth="760"
+        MinHeight="650" MinWidth="760"
         Background="#12141A"
         WindowStyle="None"
         AllowsTransparency="true"
@@ -241,14 +241,18 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="DiscBtn" Background="{TemplateBinding Background}" CornerRadius="26">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <Grid>
+                                <Border x:Name="HoverWash" Background="White" Opacity="0" CornerRadius="26"/>
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Grid>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="DiscBtn" Property="Background" Value="#6D6F78"/>
+                                <Setter TargetName="HoverWash" Property="Opacity" Value="0.18"/>
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="DiscBtn" Property="Background" Value="#383A40"/>
+                                <Setter TargetName="HoverWash" Property="Opacity" Value="0"/>
+                                <Setter TargetName="DiscBtn" Property="Opacity" Value="0.75"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -529,8 +533,8 @@
             <Grid.RowDefinitions>
                 <RowDefinition Height="40"/>
                 <RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="*"/>
+                <RowDefinition x:Name="CallRow" Height="0"/>
+                <RowDefinition x:Name="ChatRow" Height="*"/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
 
@@ -559,7 +563,7 @@
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                         <Button Style="{StaticResource ChromeButtonStyle}"
                                 Content="&#xE921;"
-                                Click="ButtonMinizime_Click"
+                                Click="MinimizeButton_Click"
                                 ToolTip="Свернуть"/>
                         <Button x:Name="MaximizeWindowButton"
                                 Style="{StaticResource ChromeButtonStyle}"
@@ -587,23 +591,14 @@
                                    FontSize="11"
                                    FontWeight="SemiBold"
                                    Margin="0,0,0,6"/>
-                        <StackPanel Orientation="Horizontal">
-                            <Ellipse Width="8" Height="8" Fill="#3DDC97" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                            <Label x:Name="LabelState"
-                                   Content="{Binding StatusText}"
-                                   Padding="0"
-                                   Foreground="#F4F6FB"
-                                   FontSize="16"
-                                   FontWeight="SemiBold"/>
-                            <Button Style="{StaticResource DirectLinkIconStyle}"
-                                    Content="&#xE71B;"
-                                    Margin="8,0,0,0"
-                                    VerticalAlignment="Center"
-                                    Visibility="{Binding ShowDirectLinkStatus, Converter={StaticResource BooleanToVisibilityConverter}}">
-                                <Button.ToolTip>
-                                    <ToolTip Content="{Binding DirectLinkToolTip}" MaxWidth="320"/>
-                                </Button.ToolTip>
-                            </Button>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Ellipse Width="8" Height="8" Fill="#3DDC97" VerticalAlignment="Center" Margin="0,1,8,0"/>
+                            <TextBlock x:Name="LabelState"
+                                       Text="{Binding StatusText}"
+                                       VerticalAlignment="Center"
+                                       Foreground="#F4F6FB"
+                                       FontSize="16"
+                                       FontWeight="SemiBold"/>
                         </StackPanel>
                     </StackPanel>
 
@@ -647,9 +642,9 @@
                     BorderBrush="#3F4147"
                     BorderThickness="0,1,0,1"
                     Visibility="{Binding IsCallActive, Converter={StaticResource BooleanToVisibilityConverter}}">
-                <Grid MinHeight="220">
+                <Grid>
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="*" MinHeight="140"/>
+                        <RowDefinition Height="*"/>
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
 
@@ -668,7 +663,9 @@
                                     MouseRightButtonUp="MyAvatar_MouseRightButtonUp">
                                 <Grid>
                                     <Image x:Name="LocalVideoImage"
-                                           Stretch="UniformToFill"
+                                           Stretch="Fill"
+                                           HorizontalAlignment="Stretch"
+                                           VerticalAlignment="Stretch"
                                            Visibility="Collapsed"/>
                                     <Border x:Name="MyAvatarBorder"
                                             Width="80" Height="80"
@@ -722,7 +719,9 @@
                                     ToolTip="ПКМ: громкость и заглушить">
                                 <Grid>
                                     <Image x:Name="RemoteVideoImage"
-                                           Stretch="UniformToFill"
+                                           Stretch="Fill"
+                                           HorizontalAlignment="Stretch"
+                                           VerticalAlignment="Stretch"
                                            Visibility="Collapsed"/>
                                     <Border x:Name="PeerAvatarBorder"
                                             Width="80" Height="80"
@@ -751,11 +750,25 @@
                                                        FontSize="13"
                                                        FontWeight="SemiBold"/>
                                             <TextBlock x:Name="PeerVoiceStatus"
-                                                       Text="В голосовом чате"
                                                        Foreground="#949BA4"
                                                        FontSize="10"
-                                                       Margin="0,2,0,0"/>
+                                                       Margin="0,2,0,0"
+                                                       Visibility="Collapsed"/>
                                         </StackPanel>
+                                    </Border>
+                                    <Border x:Name="PeerSelfMutedBadge"
+                                            Width="28" Height="28"
+                                            CornerRadius="14"
+                                            Background="#111214"
+                                            HorizontalAlignment="Right"
+                                            VerticalAlignment="Bottom"
+                                            Margin="0,0,10,10"
+                                            Visibility="Collapsed">
+                                        <Path Width="16" Height="16" Stretch="Uniform"
+                                              Fill="#ED4245"
+                                              HorizontalAlignment="Center"
+                                              VerticalAlignment="Center"
+                                              Data="M19,11h-1.7c0,0.74 -0.16,1.43 -0.43,2.05l1.23,1.23c0.56,-0.98 0.9,-2.09 0.9,-3.28z M15,11.17c0,-0.06 0.02,-0.11 0.02,-0.17V5c0,-1.66 -1.34,-3 -3,-3S9,3.34 9,5v0.18l5.98,5.99z M4.27,3L3,4.27 9.01,10.28V11c0,1.66 1.33,3 2.99,3 0.22,0 0.44,-0.03 0.65,-0.08l1.66,1.66c-0.71,0.33 -1.5,0.52 -2.31,0.52 -2.76,0 -5.3,-2.1 -5.3,-5.1H5c0,3.41 2.72,6.23 6,6.72V21h2v-3.28c0.91,-0.13 1.77,-0.45 2.54,-0.9L19.73,21 21,19.73 4.27,3z"/>
                                     </Border>
                                 </Grid>
                             </Border>
@@ -825,7 +838,20 @@
                     </Border>
 
                     <Grid Grid.Row="1" Background="#000000">
-                        <Image x:Name="OverlayRemoteVideoImage" Stretch="Uniform"/>
+                        <Image x:Name="OverlayRemoteVideoImage" Stretch="Fill" Visibility="Collapsed"/>
+                        <Border x:Name="OverlayRemoteAvatar"
+                                Width="96" Height="96"
+                                CornerRadius="48"
+                                Background="#3F4147"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center">
+                            <TextBlock Text="&#xE77B;"
+                                       FontFamily="Segoe MDL2 Assets"
+                                       FontSize="40"
+                                       Foreground="#DBDEE1"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center"/>
+                        </Border>
                         <Border HorizontalAlignment="Right"
                                 VerticalAlignment="Bottom"
                                 Margin="24"
@@ -839,7 +865,7 @@
                                 <DropShadowEffect BlurRadius="24" ShadowDepth="4" Opacity="0.5" Color="#000000"/>
                             </Border.Effect>
                             <Grid>
-                                <Image x:Name="OverlayLocalVideoImage" Stretch="Uniform"/>
+                                <Image x:Name="OverlayLocalVideoImage" Stretch="Fill"/>
                                 <Border VerticalAlignment="Bottom" Background="#99000000" Padding="8,4">
                                     <TextBlock Text="Вы"
                                                Foreground="#F2F3F5"
@@ -1049,7 +1075,12 @@
                 </ListView>
             </Grid>
 
-            <Border Grid.Row="4" Background="#12141A" Padding="16,10,16,14">
+            <Border x:Name="ComposerBar"
+                    Grid.Row="4"
+                    Background="#12141A"
+                    Padding="16,10,16,14"
+                    MinHeight="72"
+                    Panel.ZIndex="5">
                 <Grid Visibility="{Binding IsChatVisible, Converter={StaticResource BooleanToVisibilityConverter}}">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>

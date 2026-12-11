@@ -20,9 +20,12 @@ namespace ChatClient.Cross
 
         void StartCamera(Action<byte[]> onJpeg);
         void StopCamera();
+        void SwitchCamera();
 
         void StartTone(double[] frequencies, double[] cadenceSeconds, double gain);
         void StopTone();
+
+        void SetCallActive(bool active);
     }
 
     public static class CallDevices
@@ -47,7 +50,9 @@ namespace ChatClient.Cross
         public void ClearPlayback() { }
         public void StartCamera(Action<byte[]> onJpeg) { }
         public void StopCamera() { }
+        public void SwitchCamera() { }
         public void StartTone(double[] frequencies, double[] cadenceSeconds, double gain) { }
         public void StopTone() { }
+        public void SetCallActive(bool active) { }
     }
 }

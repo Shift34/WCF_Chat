@@ -28,6 +28,7 @@
     <Compile Include="..\ChatClient\Protocol Signal\GostCurve.cs" Link="Protocol\GostCurve.cs" />
     <Compile Include="..\ChatClient\Protocol Signal\HMAC.cs" Link="Protocol\HMAC.cs" />
     <Compile Include="..\ChatClient\Protocol Signal\Kuznechik.cs" Link="Protocol\Kuznechik.cs" />
+    <Compile Include="..\ChatClient\Protocol Signal\KuznechikMediaMac.cs" Link="Protocol\KuznechikMediaMac.cs" />
     <Compile Include="..\ChatClient\Protocol Signal\Program.cs" Link="Protocol\SignalProtocolExample.cs" />
     <Compile Include="..\ChatClient\Protocol Signal\Streebog.cs" Link="Protocol\Streebog.cs" />
     <Compile Include="..\ChatClient\Protocol Signal\SessionCrypto.cs" Link="Protocol\SessionCrypto.cs" />

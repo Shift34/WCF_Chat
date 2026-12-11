@@ -15,6 +15,7 @@
     <Compile Include="..\ChatClient\ChatHubClient.cs" Link="Transport\ChatHubClient.cs" />
     <Compile Include="..\ChatClient\DirectPeerLink.cs" Link="Transport\DirectPeerLink.cs" />
     <Compile Include="..\ChatClient\Protocol Signal\Kuznechik.cs" Link="Crypto\Kuznechik.cs" />
+    <Compile Include="..\ChatClient\Protocol Signal\KuznechikMediaMac.cs" Link="Crypto\KuznechikMediaMac.cs" />
     <Compile Include="..\ChatClient\Protocol Signal\Streebog.cs" Link="Crypto\Streebog.cs" />
     <Compile Include="..\ChatClient\Protocol Signal\HMAC.cs" Link="Crypto\HMAC.cs" />
     <Compile Include="..\ChatClient\Protocol Signal\Program.cs" Link="Crypto\Program.cs" />
